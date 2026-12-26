@@ -685,9 +685,9 @@ header button{padding:0 14px;font-size:14px}
 .mod[data-s="2"]{background:var(--hot);color:var(--hotink)}
 #box{position:relative}
 textarea{display:block;width:100%;height:36px;resize:none;border:1px solid var(--line);border-radius:10px;background:#141a18;color:var(--ink);font:inherit;font-size:16px;line-height:22px;padding:6px 12px;caret-color:var(--hot)}
-.compose textarea{height:86px}
+
 #hint{position:absolute;left:21px;top:7px;color:var(--dim);pointer-events:none;font-size:16px;line-height:22px}
-#send{display:none}.compose #send{display:grid}
+#send{display:none}.compose.writing #send{display:grid}
 #send button:last-child{background:var(--hot);color:var(--hotink);font-weight:600}
 #more{display:none;gap:12px;flex-direction:column;background:var(--pad);border-radius:14px;padding:14px}
 .open #more{display:flex;flex:1;overflow:auto}.open #padrow,.open #clicks{display:none}#more [aria-pressed=true],header [aria-pressed=true],header [aria-expanded=true]{background:var(--hot);color:var(--hotink)}#more label{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:10px;font-size:15px}
@@ -859,7 +859,14 @@ const seg=window.Intl&&Intl.Segmenter?new Intl.Segmenter():null;
 const split=s=>seg?Array.from(seg.segment(s),x=>x.segment):Array.from(s);
 const composing=()=>app.classList.contains('compose');
 function resetText(){if(text.value!==BASE)text.value=BASE;before=BASE;if(document.activeElement===text)text.setSelectionRange(2,2);hint()}
-function hint(){$('hint').style.visibility=text.value.trim()||document.activeElement===text?'hidden':'visible'}
+/* the draft box is one line until you write, then grows to four. The send
+   buttons only show while there's something to send or the keyboard is up */
+function sizeBox(){const draft=composing();
+  app.classList.toggle('writing',draft&&(!!text.value||document.activeElement===text));
+  text.style.height='';if(!draft||!text.value)return;
+  const edge=text.offsetHeight-text.clientHeight,one=text.offsetHeight;text.style.height='0';
+  text.style.height=Math.max(one,Math.min(text.scrollHeight+edge,one+66))+'px';text.scrollTop=text.scrollHeight}
+function hint(){sizeBox();$('hint').style.visibility=text.value.trim()||document.activeElement===text?'hidden':'visible'}
 text.addEventListener('input',()=>{
   hint();if(composing())return;
   const a=split(before),b=split(text.value);let i=0;
