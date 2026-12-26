@@ -68,6 +68,7 @@ SHORTCUTS = {  # gestures that match a standard Mac shortcut
     "spaceleft": ("left", ["ctrl"]), "spaceright": ("right", ["ctrl"]),
     "notify": ("n", ["fn"]), "lookup": ("d", ["ctrl", "cmd"]),
 }
+HOTKEY_IDS = {"spaceleft": 79, "spaceright": 81, "lookup": 70, "notify": 163}
 PHASES = {"began": 1, "changed": 2, "ended": 4}
 
 
@@ -120,6 +121,12 @@ class DryRun:
 
     def dock(self, action):
         print("DOCK", action, flush=True)
+
+    def hotkey(self, action):
+        return None
+
+    def desktops(self):
+        return None
 
 
 class CGPoint(ctypes.Structure):
@@ -284,6 +291,55 @@ class MacInput:
             self._gesture_event(16, 1, whole=(115, 4 if kind == "back" else 8))
             self._gesture_event(16, 4, whole=(115, 0))
 
+    def hotkey(self, action):
+        """The keys this Mac really uses for an action: (code, flags),
+        "off" when it's switched off, or None when that can't be read."""
+        try:
+            enabled = self.cg.CGSIsSymbolicHotKeyEnabled
+            value = self.cg.CGSGetSymbolicHotKeyValue
+        except AttributeError:
+            return None
+        ref = ctypes.c_void_p
+        enabled.restype, enabled.argtypes = ctypes.c_bool, [ctypes.c_int]
+        value.restype, value.argtypes = ctypes.c_int32, [ctypes.c_int, ref, ref, ref]
+        number = HOTKEY_IDS[action]
+        if not enabled(number):
+            return "off"
+        char, code, flags = ctypes.c_uint16(), ctypes.c_uint16(), ctypes.c_uint64()
+        if value(number, ctypes.byref(char), ctypes.byref(code), ctypes.byref(flags)):
+            return None
+        return None if code.value == 65535 else (code.value, flags.value)
+
+    def desktops(self):
+        """Most desktops and full-screen apps on any one screen, or None."""
+        cf, ptr, key = self.cf, ctypes.c_void_p, None
+        try:
+            sky = ctypes.CDLL("/System/Library/PrivateFrameworks/"
+                              "SkyLight.framework/SkyLight")
+            sky.SLSMainConnectionID.restype = ctypes.c_int
+            copy = sky.SLSCopyManagedDisplaySpaces
+            copy.restype, copy.argtypes = ptr, [ctypes.c_int]
+            cf.CFArrayGetCount.restype = ctypes.c_long
+            cf.CFArrayGetCount.argtypes = [ptr]
+            cf.CFArrayGetValueAtIndex.restype = ptr
+            cf.CFArrayGetValueAtIndex.argtypes = [ptr, ctypes.c_long]
+            cf.CFDictionaryGetValue.restype = ptr
+            cf.CFDictionaryGetValue.argtypes = [ptr, ptr]
+            screens = copy(sky.SLSMainConnectionID())
+        except (OSError, AttributeError):
+            return None
+        if not screens:
+            return None
+        key = cf.CFStringCreateWithCString(None, b"Spaces", 0x08000100)
+        most = 0
+        for i in range(cf.CFArrayGetCount(screens)):
+            spaces = cf.CFDictionaryGetValue(cf.CFArrayGetValueAtIndex(screens, i), key)
+            if spaces:
+                most = max(most, cf.CFArrayGetCount(spaces))
+        cf.CFRelease(key)
+        cf.CFRelease(screens)
+        return most or None
+
     def dock(self, action):
         apps = "/System/Applications/Apps.app"  # replaced Launchpad in macOS 26
         if action == "apps" and os.path.exists(apps):
@@ -349,8 +405,7 @@ class Controller:
                 if name in DOCK:
                     self.dev.dock(name)
                 elif name in SHORTCUTS:
-                    key, mods = SHORTCUTS[name]
-                    await self.combo(key, list(mods))
+                    return await self.shortcut(name)
 
     @staticmethod
     def num(msg, name):
@@ -363,6 +418,24 @@ class Controller:
         count = count + 1 if button == which and now - when < 0.45 else 1
         self.last_click = (which, now, count)
         return count
+
+    async def shortcut(self, name):
+        """Press the Mac's own shortcut. Returns a note if it can't work."""
+        keys = self.dev.hotkey(name)
+        if name.startswith("space"):
+            if self.dev.desktops() == 1:
+                return "Only one desktop. Swipe up, then press + on the Mac to add one."
+            if keys == "off":
+                return ("Turn on Mission Control's \"Move left/right a space\" in the "
+                        "Mac's Keyboard Shortcuts.")
+        if isinstance(keys, tuple):
+            self.dev.key(keys[0], True, keys[1])
+            await asyncio.sleep(0.01)
+            self.dev.key(keys[0], False, 0)
+        else:
+            key, mods = SHORTCUTS[name]
+            await self.combo(key, list(mods))
+        return None
 
     def track(self, kind, value, phase):
         """Pass on a pinch or twist, always as began, changed, ended."""
@@ -620,7 +693,16 @@ addEventListener('hashchange',()=>location.reload());
 /* keep everything above the phone's keyboard */
 const vv=window.visualViewport;
 function fit(){if(vv){app.style.height=vv.height+'px';app.style.top=vv.offsetTop+'px'}}
-if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit);fit()}
+/* Android's back button hides the keyboard but leaves the text box selected,
+   so the next touch would bring it back. Once the page is full height again,
+   let go of the box. A shorter keyboard, like voice typing, doesn't count. */
+let full=vv?vv.height:0,wide=vv?vv.width:0,shrunk=false;
+function keyboardGone(){
+  if(Math.abs(vv.width-wide)>1){wide=vv.width;full=vv.height;shrunk=false;return}
+  if(vv.height>=full-30){if(shrunk&&document.activeElement===text)text.blur();shrunk=false}
+  else if(full-vv.height>100)shrunk=true;
+  full=Math.max(full,vv.height)}
+if(vv){vv.addEventListener('resize',fit);vv.addEventListener('resize',keyboardGone);vv.addEventListener('scroll',fit);fit()}
 
 /* buttons that never steal focus from the text box */
 function press(el,start,end){
@@ -652,7 +734,7 @@ const BASE='  ';let before=BASE;
 const seg=window.Intl&&Intl.Segmenter?new Intl.Segmenter():null;
 const split=s=>seg?Array.from(seg.segment(s),x=>x.segment):Array.from(s);
 const composing=()=>app.classList.contains('compose');
-function resetText(){if(text.value!==BASE)text.value=BASE;before=BASE;try{text.setSelectionRange(2,2)}catch(e){}hint()}
+function resetText(){if(text.value!==BASE)text.value=BASE;before=BASE;if(document.activeElement===text)text.setSelectionRange(2,2);hint()}
 function hint(){$('hint').style.visibility=text.value.trim()||document.activeElement===text?'hidden':'visible'}
 text.addEventListener('input',()=>{
   hint();if(composing())return;
@@ -700,7 +782,20 @@ function shape(){const p=[...fingers.values()],n=p.length;let x=0,y=0,d=0;
   return{x,y,d,a:n>1?Math.atan2(p[1][1]-p[0][1],p[1][0]-p[0][0]):0}}
 const turn=(a,b)=>{let d=a-b;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return d};
 let prev=null;
+/* Forget fingers the browser no longer reports. The page can miss a lift when
+   the keyboard opens or closes, and a ghost finger would block every gesture. */
+function letGo(){
+  if(drag){drag=false;pad.classList.remove('drag');send({t:'up'})}
+  if(mode==='zoom'||mode==='rotate')send({t:mode,p:'ended'});
+  fingers.clear();mode='';mx=my=sx=sy=zv=rv=0}
+function dropGhosts(touches){
+  const live=new Set(Array.from(touches,t=>t.identifier));let gone=false;
+  for(const id of [...fingers.keys()])if(!live.has(id)){fingers.delete(id);gone=true}
+  if(gone&&!fingers.size)letGo()}
+addEventListener('blur',letGo);document.addEventListener('visibilitychange',letGo);
 pad.addEventListener('touchstart',e=>{e.preventDefault();cancelAnimationFrame(glide);
+  const fresh=new Set(Array.from(e.changedTouches,t=>t.identifier));
+  dropGhosts(Array.from(e.touches).filter(t=>!fresh.has(t.identifier)));
   const now=performance.now();
   if(!fingers.size){began=when=now;travel=0;most=0;vx=vy=0;mode='';armed=now-lastTap<260}
   for(const t of e.changedTouches)fingers.set(t.identifier,[t.clientX,t.clientY]);
@@ -752,6 +847,8 @@ function multi(px,py,pan,s){
 function lift(e){e.preventDefault();
   const width=pad.clientWidth,gx=prev?prev.x-base.x:0,gy=prev?prev.y-base.y:0;
   for(const t of e.changedTouches)fingers.delete(t.identifier);
+  const live=new Set(Array.from(e.touches,t=>t.identifier));
+  for(const id of [...fingers.keys()])if(!live.has(id))fingers.delete(id);
   if(fingers.size){
     if(mode==='zoom'||mode==='rotate'){flush();send({t:mode,p:'ended'});mode='done'}
     else if(mode==='scroll'){finishScroll(gx,gy,width);mode='done'}
@@ -989,7 +1086,9 @@ class Server:
                             restart()
                 elif isinstance(msg, dict):
                     try:
-                        await self.control.handle(msg)
+                        note = await self.control.handle(msg)
+                        if note:
+                            await tell({"t": "note", "s": note, "bad": True})
                     except (TypeError, ValueError, OverflowError):
                         pass  # ignore a malformed message
         finally:
