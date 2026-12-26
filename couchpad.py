@@ -660,13 +660,13 @@ PHONE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 :root{--bg:#1d2422;--pad:#27302d;--key:#35403c;--line:#46534e;--ink:#eef2ee;--dim:#b4c0ba;--hot:#ffc857;--hotink:#2b2005;--bad:#ff9d8a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--ink);font:16px/1.3 system-ui,-apple-system,sans-serif}
-#app{position:fixed;top:0;left:0;right:0;height:100%;display:flex;flex-direction:column;gap:8px;padding:8px max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+#app{position:fixed;top:0;left:0;right:0;height:100%;display:flex;flex-direction:column;gap:8px;padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
 button{font:inherit;color:inherit;background:var(--key);border:0;border-radius:9px;min-height:44px;padding:0;touch-action:none;user-select:none;-webkit-user-select:none}
 button.down{background:var(--line)}
 button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--hot);outline-offset:1px}
 header{display:flex;align-items:center;gap:10px;min-height:44px}
 #status{flex:1;min-width:0;color:var(--dim);font-size:14px}#status.bad{color:var(--bad)}
-header button{padding:0 14px;font-size:14px}
+header button{flex:none;padding:0 14px;font-size:14px}#full{width:46px;padding:0}#full:not([hidden]){display:grid;place-items:center}#full svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
 #padrow{flex:1;min-height:90px;display:flex;gap:8px}
 #side{flex:none;width:50px;display:flex;flex-direction:column;gap:8px;container-type:size}
 #side button{flex:none;height:46px;min-height:0;padding:0;display:grid;place-items:center}#side svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
@@ -741,7 +741,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 [data-theme=neon] button.down,[data-theme=neon] #clicks button.down,[data-theme=neon] button[aria-pressed=true]:not(.mod),[data-theme=neon] button[aria-expanded=true]{background:rgb(var(--c));color:#1c0a26;text-shadow:none;box-shadow:0 0 26px rgba(var(--c),.95)}
 [data-theme=neon] header button,[data-theme=neon] #keys,[data-theme=neon] #send button{--c:255,201,40;--t:#fff3cc}
 [data-theme=neon] #clicks [data-click],[data-theme=neon] #side button{--c:34,228,255;--t:#e6fdff}
-[data-theme=neon] #status{color:#dffcff;font-size:16px;text-shadow:0 0 10px #22e4ff,0 0 20px #22e4ff}
+[data-theme=neon] #status{color:#dffcff;font-size:15px;text-shadow:0 0 10px #22e4ff,0 0 20px #22e4ff}
 [data-theme=neon] #status.bad{color:var(--bad);font-size:14px;text-shadow:0 0 10px #ff5a3c}
 [data-theme=neon] #padrow{gap:13px;padding:4px 4px 2px}
 [data-theme=neon] #pad{overflow:hidden;background:#1a0e23;border-radius:28px;box-shadow:0 0 0 2px #22e4ff,0 0 0 4px #dcfdff,0 0 0 6px #22e4ff,0 0 24px 6px rgba(34,228,255,.55)}
@@ -760,7 +760,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 [data-theme=neon] #more{border:2px solid #ff77b9;box-shadow:0 0 20px rgba(255,61,154,.5);background:rgba(26,13,35,.95)}
 </style></head><body><div id="app">
 <header><div id="status" role="status">Connecting</div>
-<button id="mode" aria-pressed="false">Draft</button><button id="gear" aria-expanded="false">Options</button></header>
+<button id="full" aria-label="Full screen" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button><button id="mode" aria-pressed="false">Draft</button><button id="gear" aria-expanded="false">Options</button></header>
 <div id="more">
 <label>Pointer speed<input id="speed" type="range" min="0.4" max="3" step="0.1"></label>
 <label>Scroll speed<input id="sspeed" type="range" min="0.4" max="3" step="0.1"></label>
@@ -827,6 +827,29 @@ function keyboardGone(){
   else if(full-vv.height>100)shrunk=true;
   full=Math.max(full,vv.height)}
 if(vv){vv.addEventListener('resize',fit);vv.addEventListener('resize',keyboardGone);vv.addEventListener('scroll',fit);fit()}
+
+/* full screen. Browsers only allow it right after a touch, so when it has to
+   come back (after an update, or after typing) it waits for the next one. */
+const root=document.documentElement,isFull=()=>!!document.fullscreenElement;
+let comeBack=store.get('full','')==='1',ownExit=false;const tallest={};
+function goFull(){comeBack=false;const p=root.requestFullscreen({navigationUI:'hide'});if(p)p.catch(()=>{})}
+function leaveFull(){if(isFull()){const p=document.exitFullscreen();if(p)p.catch(()=>{})}}
+function refull(){if(comeBack&&!isFull()&&document.activeElement!==text&&document.fullscreenEnabled)goFull()}
+if(document.fullscreenEnabled){$('full').hidden=false;
+  $('full').addEventListener('mousedown',e=>e.preventDefault());
+  $('full').addEventListener('click',()=>{if(isFull()){store.set('full','');leaveFull()}else{store.set('full','1');goFull()}});
+  document.addEventListener('fullscreenchange',()=>{const on=isFull();$('full').setAttribute('aria-pressed',on);
+    if(on)ownExit=false;else if(ownExit){ownExit=false;comeBack=true}else if(!document.hidden)store.set('full','');
+    /* the page has a different height now, so relearn what "no keyboard" means */
+    tallest[!on]=full;full=tallest[on]||(vv?vv.height:0);shrunk=false;
+    setTimeout(()=>{if(vv&&document.activeElement!==text){full=vv.height;shrunk=false}fit()},450)});
+  /* some phones let the keyboard cover a full-screen page. If the page didn't
+     shrink for it, step out while typing and remember that for next time */
+  text.addEventListener('focus',()=>{if(!isFull())return;
+    const out=()=>{if(isFull()&&document.activeElement===text){ownExit=true;leaveFull()}};
+    if(store.get('covers','')==='1'){out();return}
+    const was=vv?vv.height:innerHeight;
+    setTimeout(()=>{if(isFull()&&document.activeElement===text&&(vv?vv.height:innerHeight)>was-100){store.set('covers','1');out()}},900)})}
 
 /* buttons that never steal focus from the text box */
 function press(el,start,end){
@@ -979,7 +1002,7 @@ function multi(px,py,pan,s){
     if(Math.abs(px)>Math.abs(py))a=px<0?'spaceright':'spaceleft';
     else a=py<0?(overlay==='expose'?'expose':'mission'):(overlay==='mission'?'mission':'expose')}
   if(a){mode='done';pad.classList.add('used');act(a);if(navigator.vibrate)navigator.vibrate(8)}}
-function lift(e){e.preventDefault();
+function lift(e){e.preventDefault();if(e.type==='touchend')refull();
   const width=pad.clientWidth,gx=prev?prev.x-base.x:0,gy=prev?prev.y-base.y:0;
   for(const t of e.changedTouches)fingers.delete(t.identifier);
   const live=new Set(Array.from(e.touches,t=>t.identifier));
@@ -1143,7 +1166,7 @@ function hang(w,h){
     const all=g.measureText(WORD).width;sign.letters=[...WORD].map((c,i)=>{const a=g.measureText(WORD.slice(0,i)).width,b=g.measureText(WORD.slice(0,i+1)).width,mid=(roomy?(h-62):h)/2,X=v=>w/2+(v-all/2)*k;return[X(a),mid+(458-48-(box[0]+box[1])/2)*k,X(b)-X(a),64*k]})}):null;
   sign.layers={base,couch,waves,name};light(performance.now())}
 /* how bright a tube is while the sign warms up or buzzes */
-function warm(t,late){const a=t-sign.since-late;if(!sign.want)return Math.max(0,sign.on-a/220);
+function warm(t,late){const a=t-sign.since-late;if(!sign.want)return Math.max(0,Math.min(sign.on,sign.on-a/220));
   if(calm.matches||a>720)return 1;if(a<0)return 0;return a<70?.7:a<150?.08:a<210?.85:a<330?.15:a<390?1:a<450?.45:1}
 function light(t){const{layers:l,w,h,d}=sign;if(!l)return;const g=pen;
   g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.globalAlpha=1;g.drawImage(l.base,0,0);
