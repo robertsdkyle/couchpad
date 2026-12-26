@@ -14,6 +14,10 @@ Allow Terminal under System Settings > Privacy & Security > Accessibility, then 
 
 After that, start it with `python3 ~/couchpad.py`. Or, on the phone, turn on Options > Start at login and it opens by itself.
 
+## Looks
+
+On the phone, tap Options, then Change look. There are 13: Neon sign, Cockpit, Arcade, Synthwave drive, Old TV, Mission control, Mars rover, Amazon rainforest, Hawaii, UFO, Cat belly, Dragon's lair and Classic. They react to swipes, clicks, scrolling and typing.
+
 ## Update
 
 On the phone, tap Options, then Update CouchPad.
