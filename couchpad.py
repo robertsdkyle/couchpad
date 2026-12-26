@@ -7,6 +7,7 @@ CouchPad: use your phone as a keyboard and trackpad for your Mac.
 A QR code opens on the Mac's screen. Scan it with a phone on the same Wi-Fi.
 Needs nothing installed beyond Python 3. Press Ctrl+C to stop.
 To update: on the phone, tap Options, then Update CouchPad.
+To start it by itself: on the phone, turn on Options, then Start at login.
 
 Options:
     --port 8765     use another port
@@ -26,8 +27,10 @@ import hmac
 import ipaddress
 import json
 import os
+import plistlib
 import re
 import secrets
+import shlex
 import socket
 import struct
 import subprocess
@@ -766,6 +769,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 <label>Scroll speed<input id="sspeed" type="range" min="0.4" max="3" step="0.1"></label>
 <label>Flick for back<input id="flick" type="checkbox"></label>
 <label>Flip scroll bar<input id="flip" type="checkbox"></label>
+<label>Start at login<input id="login" type="checkbox"></label>
 <div class="row"><button data-combo="cmd+space">Spotlight</button><button data-combo="cmd+tab">Last app</button><button data-combo="cmd+z">Undo</button></div>
 <div class="row"><button data-act="mission">All windows</button><button data-act="expose">App windows</button><button data-act="desktop">Desktop</button></div>
 <div class="row"><button data-act="spaceleft">← Space</button><button data-act="spaceright">Space →</button><button data-act="apps">Apps</button><button data-act="notify">Alerts</button></div>
@@ -802,7 +806,8 @@ function connect(){
   w.onopen=()=>w.send(JSON.stringify({t:'hello',code}));
   w.onmessage=e=>{const m=JSON.parse(e.data);
     if(m.t==='ok'){if(m.v&&m.v!=='__V__'&&sessionStorage.fresh!==m.v){sessionStorage.fresh=m.v;location.reload();return}
-      ready=true;power(true);host=m.name;say(m.trusted?'Connected to '+m.name:'Allow Terminal under Accessibility on the Mac.',!m.trusted)}
+      ready=true;power(true);host=m.name;if('login' in m)$('login').checked=m.login;say(m.trusted?'Connected to '+m.name:'Allow Terminal under Accessibility on the Mac.',!m.trusted)}
+    if(m.t==='login'){$('login').checked=m.on;brief(m.s,m.bad)}
     if(m.t==='note')brief(m.s,m.bad);
     if(m.t==='no'){refused=true;say('Old code. Scan the QR code on your Mac again.',true)}};
   w.onclose=()=>{if(w!==ws)return;ready=false;power(false);if(refused)return;
@@ -914,6 +919,7 @@ press($('mode'),()=>setMode(!composing()));
 document.querySelectorAll('[data-send]').forEach(b=>press(b,()=>{
   if(!ready)return;const s=text.value+b.dataset.send;if(s)send({t:'text',s});text.value='';hint()}));
 press($('gear'),()=>{const o=app.classList.toggle('open');$('gear').setAttribute('aria-expanded',o);if(o)text.blur()});
+$('login').addEventListener('change',()=>{const on=$('login').checked;if(ready)send({t:'login',on});else $('login').checked=!on});
 $('flip').checked=store.get('flip','')==='1';$('flip').addEventListener('change',()=>store.set('flip',$('flip').checked?'1':''));
 $('flick').checked=store.get('flick','1')==='1';$('flick').addEventListener('change',()=>store.set('flick',$('flick').checked?'1':'0'));
 press($('update'),()=>{if(ready){clearTimeout(noteTimer);say('Checking for a new version');send({t:'update'})}});
@@ -1271,9 +1277,64 @@ async def fetch_update(url):
             os.remove(fresh)
 
 
+# ----------------------------------------------------------- start at login
+
+# At login, macOS opens Terminal on a small script that starts CouchPad. Going
+# through Terminal means the Accessibility permission it already has still counts.
+LOGIN_ITEM = os.path.expanduser("~/Library/LaunchAgents/com.couchpad.login.plist")
+LOGIN_SCRIPT = os.path.expanduser("~/.couchpad/CouchPad.command")
+
+
+def starts_at_login():
+    return os.path.exists(LOGIN_ITEM)
+
+
+def set_start_at_login(on, port):
+    if not on:
+        for path in (LOGIN_ITEM, LOGIN_SCRIPT):
+            if os.path.exists(path):
+                os.remove(path)
+        return
+    here = shlex.quote(os.path.realpath(__file__))
+    python = shlex.quote(sys.executable)
+    for path in (LOGIN_ITEM, LOGIN_SCRIPT):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(LOGIN_SCRIPT, "w") as f:
+        f.write("#!/bin/sh\n# Starts CouchPad when you log in. Turn it off in CouchPad's Options.\n"
+                "python=%s\n[ -x \"$python\" ] || python=python3\n"
+                "exec \"$python\" %s --no-browser --port %d \"$@\"\n" % (python, here, port))
+    os.chmod(LOGIN_SCRIPT, 0o755)
+    with open(LOGIN_ITEM, "wb") as f:
+        plistlib.dump({"Label": "com.couchpad.login", "RunAtLoad": True,
+                       "ProgramArguments": ["/usr/bin/open", "-g", "-j", "-a", "Terminal",
+                                            LOGIN_SCRIPT]}, f)
+
+
+class StayAwake:
+    """Keeps the Mac from dozing off while a phone is connected, and for half
+    an hour after, so the couch is still warm when you come back."""
+
+    def __init__(self, active):
+        self.active, self.proc = active, None
+
+    def set(self, connected):
+        self.stop()
+        if self.active:
+            how = ["-w", str(os.getpid())] if connected else ["-t", "1800"]
+            try:
+                self.proc = subprocess.Popen(["caffeinate", "-i"] + how)
+            except OSError:
+                pass
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait()
+            self.proc = None
+
+
 def restart():
     args = [a for a in sys.argv[1:] if a not in ("--new-code", "--no-browser")]
-    os.environ["COUCHPAD_RESTARTED"] = "1"
     os.execv(sys.executable, [sys.executable, os.path.realpath(__file__)]
              + args + ["--no-browser"])
 
@@ -1281,8 +1342,9 @@ def restart():
 # ------------------------------------------------------------------- server
 
 class Server:
-    def __init__(self, control, code, link, port, source=UPDATE_URL):
+    def __init__(self, control, code, link, port, source=UPDATE_URL, awake=False):
         self.source, self.updating = source, False
+        self.awake = StayAwake(awake)
         self.control, self.code, self.link, self.port = control, code, link, port
         self.phones = 0
         try:
@@ -1324,12 +1386,18 @@ class Server:
                              PHONE_PAGE.replace("__V__", PAGE_VERSION))
         elif path == "/pair" and local:
             await self.reply(writer, "200 OK", "text/html; charset=utf-8",
-                             PAIR_PAGE.replace("__QR__", qr_svg(self.link)))
+                             PAIR_PAGE.replace("__QR__", qr_svg(self.fresh_link())))
         elif path == "/status" and local:
             await self.reply(writer, "200 OK", "application/json", json.dumps(
                 {"connected": self.phones > 0, "trusted": self.control.dev.trusted()}))
         else:
             await self.reply(writer, "404 Not Found", "text/plain", "Not found")
+
+    def fresh_link(self):
+        """The link with the address the Mac has right now. At login, Wi-Fi may
+        not have been up yet when CouchPad started."""
+        self.link = "http://%s:%d/#%s" % (wifi_address(), self.port, self.code)
+        return self.link
 
     @staticmethod
     async def reply(writer, status, kind, body):
@@ -1395,8 +1463,10 @@ class Server:
 
         trusted = self.control.dev.trusted()
         await tell({"t": "ok", "name": self.name, "trusted": trusted,
-                    "v": PAGE_VERSION})
+                    "v": PAGE_VERSION, "login": starts_at_login()})
         self.phones += 1
+        if self.phones == 1:
+            self.awake.set(True)
         print("Phone connected.", flush=True)
 
         async def watch_permission():
@@ -1423,7 +1493,20 @@ class Server:
                             self.control.release()
                             self.control.end_gesture()
                             await asyncio.sleep(0.3)
+                            self.awake.stop()
                             restart()
+                elif isinstance(msg, dict) and msg.get("t") == "login":
+                    try:
+                        set_start_at_login(bool(msg.get("on")), self.port)
+                        on = starts_at_login()
+                        text = ("CouchPad will start when you log in." if on
+                                else "CouchPad won't start by itself.")
+                        bad = False
+                    except OSError:
+                        on, bad = starts_at_login(), True
+                        text = "The Mac wouldn't save that setting."
+                    print(text, flush=True)
+                    await tell({"t": "login", "on": on, "s": text, "bad": bad})
                 elif isinstance(msg, dict):
                     try:
                         note = await self.control.handle(msg)
@@ -1434,6 +1517,8 @@ class Server:
         finally:
             watcher.cancel()
             self.phones -= 1
+            if not self.phones:
+                self.awake.set(False)
             self.control.release()
             self.control.end_gesture()
             print("Phone disconnected.", flush=True)
@@ -1486,7 +1571,7 @@ async def run(args):
 
     link = "http://%s:%d/#%s" % (wifi_address(), args.port, pairing_code(args.new_code))
     server = Server(Controller(device), link.split("#")[1], link, args.port,
-                    args.source)
+                    args.source, sys.platform == "darwin" and not args.dry_run)
     try:
         listener = await asyncio.start_server(server.client, "0.0.0.0", args.port)
     except OSError:
@@ -1501,9 +1586,6 @@ async def run(args):
           "Treat that link like a password. Press Ctrl+C to stop.\n" % link, flush=True)
 
     if sys.platform == "darwin" and not args.dry_run:
-        # Keep the Mac from dozing off for as long as this is running.
-        if not os.environ.get("COUCHPAD_RESTARTED"):
-            subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
         if not args.no_browser:
             subprocess.Popen(["open", "http://127.0.0.1:%d/pair" % args.port])
     async with listener:

@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/robertsdkyle/couchpad/main/couchpad
 
 Allow Terminal under System Settings > Privacy & Security > Accessibility, then scan the QR code with a phone on the same Wi-Fi.
 
-After that, start it with `python3 ~/couchpad.py`.
+After that, start it with `python3 ~/couchpad.py`. Or, on the phone, turn on Options > Start at login and it opens by itself.
 
 ## Update
 
