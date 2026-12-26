@@ -26,6 +26,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -69,6 +70,10 @@ SHORTCUTS = {  # gestures that match a standard Mac shortcut
     "notify": ("n", ["fn"]), "lookup": ("d", ["ctrl", "cmd"]),
 }
 HOTKEY_IDS = {"spaceleft": 79, "spaceright": 81, "lookup": 70, "notify": 163}
+# Apple apps that go back with Cmd+[ and ignore the swipe signal
+BRACKET_APPS = ("com.apple.systempreferences", "com.apple.AppStore", "com.apple.Music",
+                "com.apple.AddressBook", "com.apple.TV", "com.apple.iBooksX",
+                "com.apple.Preview")
 PHASES = {"began": 1, "changed": 2, "ended": 4}
 
 
@@ -288,8 +293,39 @@ class MacInput:
         elif kind == "smartzoom":
             self._gesture_event(22)
         elif kind in ("back", "forward"):
-            self._gesture_event(16, 1, whole=(115, 4 if kind == "back" else 8))
+            self._turn_page(kind == "back")
+
+    @staticmethod
+    def front_app():
+        """Bundle id of the app in front, such as com.apple.Safari, or ""."""
+        try:
+            front = subprocess.run(["lsappinfo", "front"], capture_output=True,
+                                   text=True, timeout=1).stdout.strip()
+            info = subprocess.run(["lsappinfo", "info", "-only", "bundleid", front],
+                                  capture_output=True, text=True, timeout=1).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        found = re.search(r'=\s*"([\w.-]+)"', info)
+        return found.group(1) if found else ""
+
+    def _turn_page(self, back):
+        app = self.front_app()
+        if app.startswith(BRACKET_APPS):
+            code = CHAR_KEYS["["] if back else CHAR_KEYS["]"]
+            self.key(code, True, MODS["cmd"][1])
+            self.key(code, False, 0)
+        elif app.startswith("com.apple."):
+            self._gesture_event(16, 1, whole=(115, 4 if back else 8))
             self._gesture_event(16, 4, whole=(115, 0))
+        else:  # the side buttons on a mouse, which other browsers and apps use
+            number = 3 if back else 4
+            for kind in (25, 26):
+                event = self.cg.CGEventCreateMouseEvent(
+                    self.src, kind, self._where(), number)
+                if event:
+                    self.cg.CGEventSetIntegerValueField(event, 3, number)
+                    self.cg.CGEventSetIntegerValueField(event, 1, 1)
+                self._post(event)
 
     def hotkey(self, action):
         """The keys this Mac really uses for an action: (code, flags),
@@ -632,9 +668,14 @@ header{display:flex;align-items:center;gap:10px;min-height:44px}
 #status{flex:1;min-width:0;color:var(--dim);font-size:14px}#status.bad{color:var(--bad)}
 header button{padding:0 14px;font-size:14px}
 #padrow{flex:1;min-height:90px;display:flex;gap:8px}
-#wheel{flex:none;width:50px;border-radius:14px;touch-action:none;user-select:none;-webkit-user-select:none;background:repeating-linear-gradient(var(--line) 0 3px,var(--pad) 3px 16px);box-shadow:inset 0 0 0 1px var(--line),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
+#side{flex:none;width:50px;display:flex;flex-direction:column;gap:8px;container-type:size}
+#side button{flex:none;height:46px;min-height:0;padding:0;display:grid;place-items:center}#side svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+@container (max-height:215px){#side button{height:36px}}@container (max-height:150px){#side button{display:none}}
+#wheel{flex:1;min-height:0;border-radius:14px;touch-action:none;user-select:none;-webkit-user-select:none;background:repeating-linear-gradient(var(--line) 0 3px,var(--pad) 3px 16px);box-shadow:inset 0 0 0 1px var(--line),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
 #wheel.down{box-shadow:inset 0 0 0 2px var(--hot),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
-#clicks button{min-height:50px}#clicks button.down{background:var(--hot);color:var(--hotink)}
+#clicks{grid-template-columns:1fr 68px 1fr}#clicks button{min-height:50px}#clicks #keys[aria-expanded=true]{background:var(--hot);color:var(--hotink)}
+#keyrows{display:none;flex-direction:column;gap:8px}.keys #keyrows{display:flex}#app.open:not(.keys) #deck{display:none}
+#clicks button.down{background:var(--hot);color:var(--hotink)}
 #pad{flex:1;min-width:0;background:var(--pad);border-radius:14px;position:relative;touch-action:none;user-select:none;-webkit-user-select:none;display:grid;place-items:center}
 #pad p{margin:0;color:var(--dim);font-size:14px;text-align:center;line-height:1.6;pointer-events:none;padding:8px}
 #pad.used p{visibility:hidden}#pad.drag{box-shadow:inset 0 0 0 2px var(--hot)}
@@ -643,15 +684,16 @@ header button{padding:0 14px;font-size:14px}
 .mod[data-s="1"]{box-shadow:inset 0 0 0 2px var(--hot);color:var(--hot)}
 .mod[data-s="2"]{background:var(--hot);color:var(--hotink)}
 #box{position:relative}
-textarea{display:block;width:100%;height:52px;resize:none;border:1px solid var(--line);border-radius:10px;background:#141a18;color:var(--ink);font:inherit;font-size:17px;padding:13px 12px;caret-color:var(--hot)}
-.compose textarea{height:96px}
-#hint{position:absolute;left:22px;top:14px;color:var(--dim);pointer-events:none;font-size:17px}
+textarea{display:block;width:100%;height:36px;resize:none;border:1px solid var(--line);border-radius:10px;background:#141a18;color:var(--ink);font:inherit;font-size:16px;line-height:22px;padding:6px 12px;caret-color:var(--hot)}
+.compose textarea{height:86px}
+#hint{position:absolute;left:21px;top:7px;color:var(--dim);pointer-events:none;font-size:16px;line-height:22px}
 #send{display:none}.compose #send{display:grid}
 #send button:last-child{background:var(--hot);color:var(--hotink);font-weight:600}
 #more{display:none;gap:12px;flex-direction:column;background:var(--pad);border-radius:14px;padding:14px}
 .open #more{display:flex;flex:1;overflow:auto}.open #padrow,.open #clicks{display:none}#more [aria-pressed=true],header [aria-pressed=true],header [aria-expanded=true]{background:var(--hot);color:var(--hotink)}#more label{display:grid;grid-template-columns:110px 1fr;align-items:center;gap:10px;font-size:15px}
 input[type=checkbox]{width:26px;height:26px;accent-color:var(--hot);margin:0}
 input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
+@media (max-height:619px){#pad p{display:none}}
 @media (max-height:360px){#padrow{min-height:60px}#clicks button{min-height:44px}#more{min-height:60px}}
 
 /* ---- cockpit theme ----
@@ -669,6 +711,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 [data-theme=cockpit] #pad::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:linear-gradient(112deg,transparent 12%,rgba(255,255,255,.1) 12% 24%,transparent 24% 28%,rgba(255,255,255,.07) 28% 32%,transparent 32%)}
 [data-theme=cockpit] #pad p{position:absolute;left:0;right:0;bottom:22px;color:#d9ffe8;text-shadow:0 1px 4px #0b1a4a}
 [data-theme=cockpit] #pad.drag{box-shadow:0 0 0 5px var(--hot),0 0 0 10px #8b9591}
+[data-theme=cockpit] #side{gap:11px}[data-theme=cockpit] #side button{margin:0 -5px}
 [data-theme=cockpit] #wheel{background:repeating-linear-gradient(#6b7a86 0 3px,#2b3650 3px 16px);box-shadow:0 0 0 5px #8b9591,inset 0 30px 22px -10px #0c1526,inset 0 -30px 22px -10px #0c1526}
 [data-theme=cockpit] #wheel.down{box-shadow:0 0 0 5px var(--hot),inset 0 30px 22px -10px #0c1526,inset 0 -30px 22px -10px #0c1526}
 [data-theme=cockpit] #deck{display:flex;flex-direction:column;gap:8px;margin:6px -8px 0;padding:10px 8px;background:#1d2b45;border-bottom:7px solid #f26a1b}
@@ -678,7 +721,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 [data-theme=cockpit] .mod[data-s="1"]{color:var(--ink);box-shadow:none}[data-theme=cockpit] .mod[data-s="1"]::before{background:#ffc42e}
 [data-theme=cockpit] .mod[data-s="2"]{background:#fff;color:var(--ink)}[data-theme=cockpit] .mod[data-s="2"]::before{background:#1fa65a}
 [data-theme=cockpit] [data-key=backspace]{background:#c92a22;color:#fff}[data-theme=cockpit] [data-key=return]{background:#f79a2b}
-[data-theme=cockpit] textarea{background:#06281c;color:#b6ffd2;border:4px solid #2b3650;padding:9px 12px;font-weight:600;caret-color:#b6ffd2}
+[data-theme=cockpit] textarea{background:#06281c;color:#b6ffd2;border:3px solid #2b3650;padding:4px 10px;font-weight:600;caret-color:#b6ffd2}
 [data-theme=cockpit] #hint{color:#8df0b6}
 [data-theme=cockpit] #more{border:2px solid #1d2b45}
 @media (max-height:619px){[data-theme=cockpit] #deck{gap:6px;padding:6px 8px}[data-theme=cockpit] #clicks button{min-height:44px}}
@@ -698,10 +741,10 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 <div class="row"><button data-look="cockpit">Cockpit look</button><button data-look="classic">Classic look</button></div>
 <div class="row"><button id="update">Update CouchPad</button></div>
 </div>
-<div id="padrow"><div id="pad" role="application" aria-label="Trackpad"><canvas id="sky" aria-hidden="true"></canvas><p>Tap to click, two fingers to right-click<br>Two fingers to scroll, pinch or twist<br>Three fingers up for all windows</p></div><div id="wheel" role="application" aria-label="Scroll bar"></div></div>
-<div id="deck"><div id="clicks" class="row"><button data-click="left">Left click</button><button data-click="right">Right click</button></div>
-<div class="row"><button data-key="esc">esc</button><button data-key="tab">tab</button><button class="mod" data-mod="ctrl">ctrl</button><button class="mod" data-mod="alt">opt</button><button class="mod" data-mod="cmd">cmd</button><button class="mod" data-mod="shift">shift</button></div>
-<div class="row"><button data-key="backspace" data-rep>delete</button><button class="arrow" data-key="left" data-rep aria-label="Left">←</button><button class="arrow" data-key="up" data-rep aria-label="Up">↑</button><button class="arrow" data-key="down" data-rep aria-label="Down">↓</button><button class="arrow" data-key="right" data-rep aria-label="Right">→</button><button data-key="return">return</button></div></div>
+<div id="padrow"><div id="pad" role="application" aria-label="Trackpad"><canvas id="sky" aria-hidden="true"></canvas><p>Tap to click, two fingers to right-click<br>Two fingers to scroll, pinch or twist<br>Three fingers up for all windows</p></div><div id="side"><div id="wheel" role="application" aria-label="Scroll bar"></div><button data-page="back" aria-label="Back a page"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg></button><button data-page="forward" aria-label="Forward a page"><svg viewBox="0 0 24 24"><path d="M9 4l8 8-8 8"/></svg></button></div></div>
+<div id="deck"><div id="clicks" class="row"><button data-click="left">Left click</button><button id="keys" aria-expanded="false" aria-controls="keyrows">Keys</button><button data-click="right">Right click</button></div>
+<div id="keyrows"><div class="row"><button data-key="esc">esc</button><button data-key="tab">tab</button><button class="mod" data-mod="ctrl">ctrl</button><button class="mod" data-mod="alt">opt</button><button class="mod" data-mod="cmd">cmd</button><button class="mod" data-mod="shift">shift</button></div>
+<div class="row"><button data-key="backspace" data-rep>delete</button><button class="arrow" data-key="left" data-rep aria-label="Left">←</button><button class="arrow" data-key="up" data-rep aria-label="Up">↑</button><button class="arrow" data-key="down" data-rep aria-label="Down">↓</button><button class="arrow" data-key="right" data-rep aria-label="Right">→</button><button data-key="return">return</button></div></div></div>
 <div id="box"><textarea id="text" aria-label="Type here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea><span id="hint">Tap here to type</span></div>
 <div id="send" class="row"><button data-send="">Type it</button><button data-send="&#10;">Type it + return</button></div>
 </div><script>
@@ -800,6 +843,7 @@ function setMode(draft){
   app.classList.toggle('compose',draft);
   $('mode').setAttribute('aria-pressed',draft);
   $('hint').textContent=draft?'Write it here, then send':'Tap here to type';
+  text.wrap=draft?'soft':'off';text.style.overflow=draft?'auto':'hidden';
   text.spellcheck=draft;text.autocapitalize=draft?'sentences':'off';text.setAttribute('autocorrect',draft?'on':'off');
   if(draft){text.value='';hint()}else resetText();store.set('draft',draft?'1':'');
 }
@@ -942,18 +986,25 @@ document.querySelectorAll('[data-click]').forEach(el=>press(el,()=>hold(el.datas
 addEventListener('blur',()=>freeClicks([]));
 
 /* scroll bar: drag down to go down the page, flick to keep rolling */
-const wheel=$('wheel');let wid=null,wy=0,wt=0,turned=0;
+function page(way){send({t:way});if(navigator.vibrate)navigator.vibrate(8);if(!composing())resetText()}
+document.querySelectorAll('[data-page]').forEach(b=>press(b,()=>page(b.dataset.page)));
+/* swiping the scroll bar sideways turns pages too: right is back, left is forward */
+const wheel=$('wheel');let wid=null,wy=0,wt=0,turned=0,wx0=0,wy0=0,way='';
 wheel.addEventListener('touchstart',e=>{e.preventDefault();cancelAnimationFrame(glide);
-  const t=e.changedTouches[0];wid=t.identifier;wy=t.clientY;wt=performance.now();vx=vy=0;wheel.classList.add('down')},{passive:false});
+  const t=e.changedTouches[0];wid=t.identifier;wx0=t.clientX;wy=wy0=t.clientY;way='';wt=performance.now();vx=vy=0;wheel.classList.add('down')},{passive:false});
 wheel.addEventListener('touchmove',e=>{e.preventDefault();
   for(const t of e.changedTouches){if(t.identifier!==wid)continue;
-    const now=performance.now(),dt=Math.max(now-wt,4),d=t.clientY-wy;wt=now;wy=t.clientY;
+    const now=performance.now(),dt=Math.max(now-wt,4),d=t.clientY-wy,ax=t.clientX-wx0,ay=t.clientY-wy0;
+    if(!way){if(Math.hypot(ax,ay)<8)continue;way=Math.abs(ax)>Math.abs(ay)*1.3?'page':'scroll';wy=t.clientY;wt=now;if(way==='scroll')continue}
+    if(way==='page'){if(Math.abs(ax)>22){way='done';page(ax>0?'back':'forward')}continue}
+    if(way==='done')continue;
+    wt=now;wy=t.clientY;
     turned+=d;wheel.style.backgroundPositionY=turned%16+'px';
     const k=+$('sspeed').value*(1.6+Math.min(Math.abs(d)/dt*1.6,3))*($('flip').checked?1:-1);
     sy+=d*k;vx=0;vy=.7*vy+.3*d*k/dt;queue()}},{passive:false});
 function wheelOff(e){e.preventDefault();
   if(![...e.changedTouches].some(t=>t.identifier===wid))return;
-  wid=null;wheel.classList.remove('down');flush();if(e.type==='touchend'&&performance.now()-wt<60)coast()}
+  wid=null;wheel.classList.remove('down');flush();if(e.type==='touchend'&&way==='scroll'&&performance.now()-wt<60)coast()}
 wheel.addEventListener('touchend',wheelOff,{passive:false});wheel.addEventListener('touchcancel',wheelOff,{passive:false});
 pad.addEventListener('touchend',lift,{passive:false});pad.addEventListener('touchcancel',lift,{passive:false});
 
@@ -1024,6 +1075,11 @@ new ResizeObserver(glass).observe(pad);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(ship.run);ship.run=0}});
 document.querySelectorAll('[data-look]').forEach(b=>press(b,()=>{wear(b.dataset.look);ship.stale=true;glass()}));
 
+/* the esc, arrow and shortcut keys stay folded away until asked for */
+function showKeys(on){app.classList.toggle('keys',on);$('keys').setAttribute('aria-expanded',on);store.set('keys',on?'1':'');
+  if(!on){for(const m in mods)mods[m]=0;paint()}}
+press($('keys'),()=>showKeys(!app.classList.contains('keys')));
+showKeys(store.get('keys','')==='1');
 setMode(!!store.get('draft',''));paint();connect();
 </script></body></html>"""
 
