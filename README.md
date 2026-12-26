@@ -1,2 +1,23 @@
-# couchpad
-Use your phone as a keyboard and trackpad for your Mac
+# CouchPad
+
+Use your phone as a keyboard and trackpad for your Mac. One Python file, nothing to install on the phone.
+
+## Install and start
+
+Paste this into Terminal on the Mac:
+
+```
+curl -fsSL https://raw.githubusercontent.com/robertsdkyle/couchpad/main/couchpad.py -o ~/couchpad.py && python3 ~/couchpad.py
+```
+
+Allow Terminal under System Settings > Privacy & Security > Accessibility, then scan the QR code with a phone on the same Wi-Fi.
+
+After that, start it with `python3 ~/couchpad.py`.
+
+## Update
+
+On the phone, tap Options, then Update CouchPad.
+
+## Safety
+
+Use it on your home Wi-Fi only. The connection isn't encrypted, and anyone with the link can control the Mac. `python3 ~/couchpad.py --new-code` cuts off old links.
