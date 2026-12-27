@@ -825,7 +825,9 @@ header button{flex:none;padding:0 14px;font-size:14px}#full{width:46px;padding:0
 #padrow{flex:1;min-height:90px;display:flex;gap:8px}
 #side{flex:none;width:50px;display:flex;flex-direction:column;gap:8px;container-type:size}
 #side button{flex:none;height:46px;min-height:0;padding:0;display:grid;place-items:center}#side svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
-@container (max-height:215px){#side button{height:36px}}@container (max-height:150px){#side button{display:none}}
+@container (max-height:215px){#side button{height:36px}}@container (max-height:165px){#side button{height:34px}}
+/* shorter still, the page buttons matter more: two fingers on the pad also scroll */
+@container (max-height:125px){#side #wheel{display:none}#side button{flex:1;height:auto}}
 #wheel{flex:1;min-height:0;border-radius:14px;touch-action:none;user-select:none;-webkit-user-select:none;background:repeating-linear-gradient(var(--line) 0 3px,var(--pad) 3px 16px);box-shadow:inset 0 0 0 1px var(--line),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
 #wheel.down{box-shadow:inset 0 0 0 2px var(--hot),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
 #clicks{grid-template-columns:1fr 68px 1fr}#clicks button{min-height:50px}#clicks #keys[aria-expanded=true]{background:var(--hot);color:var(--hotink)}
@@ -849,6 +851,7 @@ textarea{display:block;width:100%;height:36px;resize:none;border:1px solid var(-
 input[type=checkbox]{width:26px;height:26px;accent-color:var(--hot);margin:0}
 input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 @media (max-height:619px){#pad p{display:none}}
+@media (max-height:430px){.compose.writing #padrow{min-height:56px}}
 @media (max-height:360px){#padrow{min-height:60px}#clicks button{min-height:44px}#more{min-height:60px}}
 
 /* ---- cockpit theme ----
