@@ -479,9 +479,9 @@ class Glide:
         def between(a, b):
             took = max(b[0] - a[0], 0.004)
             return (b[1] - a[1]) / took, (b[2] - a[2]) / took
+        if len(self.path) < 3:  # one report says how far, not how fast
+            return (0.0, 0.0), 0.0
         new = between(self.path[-2], self.path[-1])
-        if len(self.path) < 3:
-            return new, 0.0
         old = between(self.path[-3], self.path[-2])
         fast, was = math.hypot(*new), math.hypot(*old)
         gap = max((self.path[-1][0] - self.path[-3][0]) / 2, 0.004)
