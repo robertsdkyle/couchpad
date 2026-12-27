@@ -922,7 +922,9 @@ function setMode(draft){
 }
 press($('mode'),()=>setMode(!composing()));
 document.querySelectorAll('[data-send]').forEach(b=>press(b,()=>{
-  if(!ready)return;const s=text.value+b.dataset.send;if(s)send({t:'text',s});text.value='';hint()}));
+  if(!ready)return;const s=text.value+b.dataset.send;if(s)send({t:'text',s});text.value='';hint();
+  /* return means you're done, so put the keyboard away */
+  if(b.dataset.send)text.blur()}));
 press($('gear'),()=>{if(app.classList.contains('looks')){app.classList.remove('looks');return}const o=app.classList.toggle('open');$('gear').setAttribute('aria-expanded',o);if(o)text.blur()});
 $('login').addEventListener('change',()=>{const on=$('login').checked;if(ready)send({t:'login',on});else $('login').checked=!on});
 $('flip').checked=store.get('flip','')==='1';$('flip').addEventListener('change',()=>store.set('flip',$('flip').checked?'1':''));
