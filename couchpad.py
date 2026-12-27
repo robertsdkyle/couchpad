@@ -26,6 +26,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import plistlib
 import re
@@ -188,6 +189,9 @@ class MacInput:
         sig(self.ax, "AXIsProcessTrusted", flag)
         sig(self.ax, "AXIsProcessTrustedWithOptions", flag, ptr)
 
+        self.spot, self.spot_time = None, 0.0   # where we last put the pointer
+        self.rest = [0.0, 0.0]
+        self.screens, self.screens_time = [], 0.0
         self.src = cg.CGEventSourceCreate(1)
         if self.src:
             # Don't freeze the real mouse for a moment after each event.
@@ -236,10 +240,27 @@ class MacInput:
         self.cf.CFRelease(event)
         return point
 
+    def _here(self):
+        """The pointer's exact spot. macOS is a moment late to report a move, and
+        building on an old spot loses distance, so while the phone is moving the
+        pointer this goes by where it was last put. After a pause it checks, in
+        case the Mac's own trackpad or a mouse moved it."""
+        now = time.monotonic()
+        if self.spot is None or now - self.spot_time > 0.15:
+            real, spot = self._where(), self.spot
+            if not spot or abs(real.x - spot.x) > 1.5 or abs(real.y - spot.y) > 1.5:
+                self.spot = real
+        return self.spot
+
     def _keep_on_screen(self, old, x, y):
-        ids, count = (ctypes.c_uint32 * 16)(), ctypes.c_uint32()
-        self.cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
-        screens = [self.cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
+        now = time.monotonic()
+        if not self.screens or now - self.screens_time > 2:
+            ids, count = (ctypes.c_uint32 * 16)(), ctypes.c_uint32()
+            self.cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
+            self.screens = [self.cg.CGDisplayBounds(ids[i])
+                            for i in range(count.value)]
+            self.screens_time = now
+        screens = self.screens
 
         def inside(r, px, py):
             return r.x <= px < r.x + r.w and r.y <= py < r.y + r.h
@@ -249,21 +270,25 @@ class MacInput:
         return (min(max(x, r.x), r.x + r.w - 1), min(max(y, r.y), r.y + r.h - 1))
 
     def move(self, dx, dy, held):
-        old = self._where()
+        old = self._here()
         x, y = self._keep_on_screen(old, old.x + dx, old.y + dy)
+        self.spot, self.spot_time = CGPoint(x, y), time.monotonic()
+        # Games read whole steps, so carry the fractions over to the next one.
+        step_x, step_y = round(dx + self.rest[0]), round(dy + self.rest[1])
+        self.rest = [dx + self.rest[0] - step_x, dy + self.rest[1] - step_y]
         kind = {"left": 6, "right": 7}.get(held, 5)
         event = self.cg.CGEventCreateMouseEvent(
             self.src, kind, CGPoint(x, y), 1 if held == "right" else 0)
         if event:
-            self.cg.CGEventSetIntegerValueField(event, 4, int(round(dx)))
-            self.cg.CGEventSetIntegerValueField(event, 5, int(round(dy)))
+            self.cg.CGEventSetIntegerValueField(event, 4, step_x)
+            self.cg.CGEventSetIntegerValueField(event, 5, step_y)
         self._post(event)
 
     def button(self, which, down, count):
         kind = {("left", True): 1, ("left", False): 2,
                 ("right", True): 3, ("right", False): 4}[(which, down)]
         event = self.cg.CGEventCreateMouseEvent(
-            self.src, kind, self._where(), 1 if which == "right" else 0)
+            self.src, kind, self._here(), 1 if which == "right" else 0)
         if event:
             self.cg.CGEventSetIntegerValueField(event, 1, count)
         self._post(event)
@@ -324,7 +349,7 @@ class MacInput:
             number = 3 if back else 4
             for kind in (25, 26):
                 event = self.cg.CGEventCreateMouseEvent(
-                    self.src, kind, self._where(), number)
+                    self.src, kind, self._here(), number)
                 if event:
                     self.cg.CGEventSetIntegerValueField(event, 3, number)
                     self.cg.CGEventSetIntegerValueField(event, 1, 1)
@@ -398,6 +423,129 @@ class MacInput:
 
 # ---------------------------------------------------------- phone messages
 
+class Glide:
+    """Plays pointer movement back evenly, and without falling behind.
+
+    The phone reports about 60 times a second and Wi-Fi delivers those reports
+    in clumps, so moving the pointer as they arrive makes it stop and jump.
+    Each report says when the finger moved, so between reports this carries on
+    at the finger's speed for a moment, then eases onto the true path when the
+    next one lands.
+    """
+    STEP = 1 / 125      # finer than most screens refresh
+    LEAD = 0.004        # play this far ahead of the best Wi-Fi delivery
+    AHEAD = 0.026       # the longest guess, about one late report
+    FAR = 45            # and never further than this many points
+    EASE = 0.015        # how gently a wrong guess is corrected
+    FAST = 400          # points a second. Above this it never backs up
+
+    def __init__(self, move):
+        self.move = move
+        self.path = []        # (phone time, x, y): the last few reports
+        self.offset = None    # Mac time minus phone time, on a good delivery
+        self.speed, self.brake = (0.0, 0.0), 0.0
+        self.shown = [0.0, 0.0]   # where the pointer is on the same path
+        self.slip = [0.0, 0.0]    # correction still being eased away
+        self.heard = self.eased = 0.0
+        self.task = None
+
+    def add(self, dx, dy, at):
+        now = time.monotonic()
+        away, quiet = now - at, now - self.heard
+        if self.offset is None or abs(away - self.offset) > 1:
+            self.offset = away
+        # Clocks drift apart slowly, so let an old best delivery fade.
+        self.offset = min(away, self.offset + min(quiet, 1.0) * 0.001)
+        self.heard = now
+        if not self.path or not 0 < at - self.path[-1][0] < 0.08:
+            self.finish()
+            self.path = [(at - 0.012, 0.0, 0.0)]
+            self.eased = now
+        before = self.target(now)
+        last = self.path[-1]
+        self.path.append((at, last[1] + dx, last[2] + dy))
+        while len(self.path) > 3 and at - self.path[1][0] > 0.034:
+            self.path.pop(0)
+        self.speed, self.brake = self.pace()
+        after = self.target(now)
+        self.slip[0] += before[0] - after[0]
+        self.slip[1] += before[1] - after[1]
+        self.play(now)
+        if self.task is None or self.task.done():
+            self.task = asyncio.ensure_future(self.run())
+
+    def pace(self):
+        """Speed over the newest report, and how quickly it is dropping."""
+        def between(a, b):
+            took = max(b[0] - a[0], 0.004)
+            return (b[1] - a[1]) / took, (b[2] - a[2]) / took
+        new = between(self.path[-2], self.path[-1])
+        if len(self.path) < 3:
+            return new, 0.0
+        old = between(self.path[-3], self.path[-2])
+        fast, was = math.hypot(*new), math.hypot(*old)
+        gap = max((self.path[-1][0] - self.path[-3][0]) / 2, 0.004)
+        return new, max(0.0, (was - fast) / gap) / max(fast, 1.0)
+
+    async def run(self):
+        while self.path:
+            await asyncio.sleep(self.STEP)
+            self.play(time.monotonic())
+
+    def target(self, now):
+        """Where the finger is on its path by now, partly a guess."""
+        when = now - self.offset + self.LEAD
+        at, x, y = self.path[-1]
+        if when >= at:
+            # Slow, careful movement is never guessed.
+            fast = math.hypot(*self.speed)
+            sure = min(1.0, max(0.0, fast - 10) / 80)
+            late = min(when - at, self.AHEAD) * sure
+            if self.brake:  # slowing down: stop where the finger would
+                late = min(late, 1 / self.brake)
+                late -= self.brake * late * late / 2
+            late = min(late, self.FAR / max(fast, 1.0))
+            if fast < self.FAST:  # no news: the finger stopped, so settle back
+                late *= max(0.0, 1 - max(0.0, when - at - self.AHEAD) / 0.05)
+            return x + self.speed[0] * late, y + self.speed[1] * late
+        for older, newer in zip(self.path[-2::-1], self.path[:0:-1]):
+            if when >= older[0]:
+                part = (when - older[0]) / (newer[0] - older[0])
+                return (older[1] + (newer[1] - older[1]) * part,
+                        older[2] + (newer[2] - older[2]) * part)
+        return self.path[0][1:]
+
+    def play(self, now):
+        if not self.path:
+            return
+        x, y = self.target(now)
+        fade = math.exp(-max(now - self.eased, 0.0) / self.EASE)
+        self.eased = now
+        self.slip = [self.slip[0] * fade, self.slip[1] * fade]
+        dx, dy = x + self.slip[0] - self.shown[0], y + self.slip[1] - self.shown[1]
+        if abs(dx) + abs(dy) > 0.05:
+            self.shown = [self.shown[0] + dx, self.shown[1] + dy]
+            self.move(dx, dy)
+        if now - self.heard > 0.1:
+            self.finish()
+
+    def finish(self):
+        """Go the rest of the way at once, say for a click."""
+        if self.path:
+            dx = self.path[-1][1] - self.shown[0]
+            dy = self.path[-1][2] - self.shown[1]
+            past = dx * self.speed[0] + dy * self.speed[1] < 0
+            if past and math.hypot(*self.speed) > self.FAST:
+                pass  # lifted in mid flick: stay where it looks to be
+            elif abs(dx) + abs(dy) > 0.05:
+                self.move(dx, dy)
+        self.stop()
+
+    def stop(self):
+        self.path, self.speed = [], (0.0, 0.0)
+        self.shown, self.slip = [0.0, 0.0], [0.0, 0.0]
+
+
 class Controller:
     """Turns messages from the phone into keyboard and mouse events."""
 
@@ -408,10 +556,13 @@ class Controller:
         self.gesture = None  # "zoom" or "rotate" while one is under way
         self.last_click = (None, 0.0, 0)
         self.lock = asyncio.Lock()
+        self.glide = Glide(lambda dx, dy: self.dev.move(dx, dy, self.held))
 
     async def handle(self, msg):
         kind = msg.get("t")
         async with self.lock:
+            if kind != "move":
+                self.glide.finish()  # arrive before clicking or typing
             if kind == "text":
                 await self.type_text(str(msg.get("s", ""))[:20000])
             elif kind == "fix":  # autocorrect: remove some, then type some
@@ -425,7 +576,7 @@ class Controller:
                 dx, dy = self.num(msg, "dx"), self.num(msg, "dy")
                 if abs(dx) + abs(dy) > 3:
                     self.last_click = (None, 0.0, 0)  # not a double click any more
-                self.dev.move(dx, dy, self.held)
+                self.glide.add(dx, dy, self.num(msg, "at", 1e12) / 1000)
             elif kind == "scroll":
                 self.dev.scroll(int(self.num(msg, "dx")), int(self.num(msg, "dy")))
             elif kind == "click" and not self.held:
@@ -452,9 +603,9 @@ class Controller:
                     return await self.shortcut(name)
 
     @staticmethod
-    def num(msg, name):
+    def num(msg, name, limit=4000.0):
         value = float(msg.get(name, 0))
-        return max(-4000.0, min(4000.0, value)) if value == value else 0.0
+        return max(-limit, min(limit, value)) if value == value else 0.0
 
     def count_click(self, which):
         button, when, count = self.last_click
@@ -499,6 +650,7 @@ class Controller:
             self.gesture = None
 
     def release(self):
+        self.glide.finish()
         if self.held:
             self.dev.button(self.held, False, self.held_count)
             self.held = None
@@ -775,6 +927,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 <div class="row"><button data-act="mission">All windows</button><button data-act="expose">App windows</button><button data-act="desktop">Desktop</button></div>
 <div class="row"><button data-act="spaceleft">← Space</button><button data-act="spaceright">Space →</button><button data-act="apps">Apps</button><button data-act="notify">Alerts</button></div>
 <div class="row"><button data-combo="cmd+a">Select all</button><button data-combo="cmd+c">Copy</button><button data-combo="cmd+v">Paste</button></div>
+<p id="trip" role="status">Wi-Fi delay: checking</p>
 <div class="row"><button id="dress">Change look</button></div>
 <div class="row"><button id="update">Update CouchPad</button></div>
 </div>
@@ -811,6 +964,7 @@ function connect(){
     if(m.t==='ok'){if(m.v&&m.v!=='__V__'&&sessionStorage.fresh!==m.v){sessionStorage.fresh=m.v;location.reload();return}
       ready=true;power(true);host=m.name;if('login' in m)$('login').checked=m.login;say(m.trusted?'Connected to '+m.name:'Allow Terminal under Accessibility on the Mac.',!m.trusted)}
     if(m.t==='login'){$('login').checked=m.on;brief(m.s,m.bad)}
+    if(m.t==='pong')pong(m.n);
     if(m.t==='note')brief(m.s,m.bad);
     if(m.t==='no'){refused=true;say('Old code. Scan the QR code on your Mac again.',true)}};
   w.onclose=()=>{if(w!==ws)return;ready=false;power(false);if(refused)return;
@@ -818,7 +972,18 @@ function connect(){
 }
 let noteTimer;
 function brief(msg,bad=true){say(msg,bad);clearTimeout(noteTimer);noteTimer=setTimeout(()=>{if(ready)say('Connected to '+host)},6000)}
-function send(o){react(o);if(ready&&ws.readyState===1)ws.send(JSON.stringify(o))}
+function send(o){react(o);if(ready&&ws.readyState===1){ws.send(JSON.stringify(o));sent=performance.now()}}
+/* Wi-Fi dozes off when it goes quiet, and the next swipe then starts late. While
+   the pad is in use, and for two seconds after, small pings keep it awake. They
+   also time the trip to the Mac and back, which Options shows. */
+let sent=0,pinged=0,beat=0,trips=[];
+function keepAwake(){if(beat)return;beat=setInterval(()=>{const now=performance.now(),open=app.classList.contains('open');
+  if(!ready||document.hidden||!open&&!fingers.size&&now-when>2000){clearInterval(beat);beat=0;return}
+  if(now-Math.max(sent,pinged)>45||now-pinged>400){pinged=now;ws.send(JSON.stringify({t:'ping',n:now}))}},25)}
+function pong(n){trips.push(performance.now()-n);if(trips.length>60)trips.shift();
+  if(!app.classList.contains('open')||trips.length<8)return;
+  const q=[...trips].sort((a,b)=>a-b),ms=i=>Math.max(1,Math.round(q[i]));
+  $('trip').textContent='Wi-Fi delay: usually '+ms(q.length>>1)+' ms, worst '+ms(q.length-1)+' ms'}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!refused)connect()});
 addEventListener('hashchange',()=>location.reload());
 
@@ -925,7 +1090,7 @@ document.querySelectorAll('[data-send]').forEach(b=>press(b,()=>{
   if(!ready)return;const s=text.value+b.dataset.send;if(s)send({t:'text',s});text.value='';hint();
   /* return means you're done, so put the keyboard away */
   if(b.dataset.send)text.blur()}));
-press($('gear'),()=>{if(app.classList.contains('looks')){app.classList.remove('looks');return}const o=app.classList.toggle('open');$('gear').setAttribute('aria-expanded',o);if(o)text.blur()});
+press($('gear'),()=>{if(app.classList.contains('looks')){app.classList.remove('looks');return}const o=app.classList.toggle('open');$('gear').setAttribute('aria-expanded',o);if(o){text.blur();keepAwake()}});
 $('login').addEventListener('change',()=>{const on=$('login').checked;if(ready)send({t:'login',on});else $('login').checked=!on});
 $('flip').checked=store.get('flip','')==='1';$('flip').addEventListener('change',()=>store.set('flip',$('flip').checked?'1':''));
 $('flick').checked=store.get('flick','1')==='1';$('flick').addEventListener('change',()=>store.set('flick',$('flick').checked?'1':'0'));
@@ -938,8 +1103,24 @@ for(const id of['speed','sspeed']){$(id).value=store.get(id,id==='speed'?'1.3':'
 let fingers=new Map(),most=0,began=0,travel=0,lastTap=0,armed=false,drag=false,mode='',base=null,tapTimer=0,overlay='';
 let mx=0,my=0,sx=0,sy=0,zv=0,rv=0,vx=0,vy=0,when=0,frame=0,glide=0;
 function act(a){send({t:'act',a});overlay=overlay===a?'':['mission','expose','desktop','apps','notify'].includes(a)?a:''}
-function flush(){frame=0;
-  if(mx||my){send({t:'move',dx:+mx.toFixed(2),dy:+my.toFixed(2)});steer(mx,my,0);mx=my=0}
+/* the pointer. Speed is read over the last few samples instead of just one, or
+   every uneven step would change how far the pointer goes. Slow fingers move it
+   less than 1:1 for small targets, quick ones cover the screen. */
+let track=[],moved=[0,0],stamp=0,rest=0;
+function pace(s,at){track.push([s.x,s.y,at]);while(track.length>2&&at-track[1][2]>=20)track.shift();
+  const a=track[0];return Math.hypot(s.x-a[0],s.y-a[1])/Math.max(at-a[2],12)}
+const gain=v=>$('speed').value*(1+Math.min(1.1*v,2.6))*(1-.45*Math.exp(-v/.18));
+/* sent straight away, not with the next drawing. The time goes with it so the
+   Mac can play the movement back evenly when Wi-Fi delivers it in clumps */
+function point(){if(!mx&&!my)return;
+  send({t:'move',dx:+mx.toFixed(2),dy:+my.toFixed(2),at:+stamp.toFixed(1)});moved[0]+=mx;moved[1]+=my;steer(mx,my,0);mx=my=0}
+/* on a phone that can't draw a look at full speed, the drawing holds up the
+   finger too. Then, while you're touching the pad, draw every other frame */
+let ticked=0,rate=16,sparse=0,skip=false;
+function crowded(t){const d=t-ticked;ticked=t;if(d>0&&d<120)rate+=(d-rate)*.1;
+  if(rate>21)sparse=t+4000;
+  if(!fingers.size||t>sparse)return false;return skip=!skip}
+function flush(){frame=0;point();
   if(zv){send({t:'zoom',p:'changed',v:+zv.toFixed(4)});zv=0}
   if(rv){send({t:'rotate',p:'changed',v:+rv.toFixed(3)});rv=0}
   const x=Math.trunc(sx),y=Math.trunc(sy);if(x||y){send({t:'scroll',dx:x,dy:y});steer(0,0,Math.abs(x)+Math.abs(y));sx-=x;sy-=y}}
@@ -956,7 +1137,7 @@ let prev=null;
 function letGo(){
   if(drag){drag=false;pad.classList.remove('drag');send({t:'up',b:'left'})}
   if(mode==='zoom'||mode==='rotate')send({t:mode,p:'ended'});
-  fingers.clear();mode='';mx=my=sx=sy=zv=rv=0}
+  fingers.clear();mode='';track=[];mx=my=sx=sy=zv=rv=0}
 function dropGhosts(touches){
   const live=new Set(Array.from(touches,t=>t.identifier));let gone=false;
   for(const id of [...fingers.keys()])if(!live.has(id)){fingers.delete(id);gone=true}
@@ -967,9 +1148,9 @@ pad.addEventListener('touchstart',e=>{e.preventDefault();cancelAnimationFrame(gl
   const fresh=new Set(Array.from(e.changedTouches,t=>t.identifier));
   dropGhosts(Array.from(e.touches).filter(t=>!fresh.has(t.identifier)));
   const now=performance.now();
-  if(!fingers.size){began=when=now;travel=0;most=0;vx=vy=0;mode='';armed=now-lastTap<260}
+  if(!fingers.size){began=when=now;travel=0;most=0;vx=vy=0;mode='';moved=[0,0];armed=now-lastTap<260}
   for(const t of e.changedTouches)fingers.set(t.identifier,[t.clientX,t.clientY]);
-  most=Math.max(most,fingers.size);base=prev=shape();if(fingers.size===1&&window.scene)scene.touch(fingers);
+  most=Math.max(most,fingers.size);base=prev=shape();track=[[base.x,base.y,e.timeStamp]];keepAwake();if(fingers.size===1&&window.scene)scene.touch(fingers);
   if(drag)return;
   if(fingers.size===2&&mode==='move')mode='';
   if(fingers.size>=3&&(!mode||mode==='scroll'&&now-began<300)){mode='multi';sx=sy=vx=vy=0}},{passive:false});
@@ -981,8 +1162,11 @@ pad.addEventListener('touchmove',e=>{e.preventDefault();
   const s=shape(),n=fingers.size;let dx=s.x-prev.x,dy=s.y-prev.y;
   const px=s.x-base.x,py=s.y-base.y,pan=Math.hypot(px,py);travel+=Math.hypot(dx,dy);
   if(mode==='multi'){prev=s;if(n>=3)multi(px,py,pan,s);return}
+  const v=pace(s,e.timeStamp);
   if(!mode){
-    if(n===1){if(travel<7)return;if(most>1){prev=s;return}mode='move'}
+    /* a finger that rests first is aiming, so the smallest nudge counts. dx is
+       still the whole way from where it landed, so nothing gets lost */
+    if(n===1){if(now-began>150&&!armed?pan<2:travel<7)return;if(most>1){prev=s;return}mode='move'}
     else if(n===2){
       const pinch=Math.abs(s.d-base.d),twist=Math.abs(turn(s.a,base.a))*base.d;
       if(Math.max(pan,pinch,twist)<9)return;
@@ -999,7 +1183,10 @@ pad.addEventListener('touchmove',e=>{e.preventDefault();
   if(mode==='move'||drag){
     if(n!==1&&!drag){prev=s;return}
     if(armed&&!drag){drag=true;pad.classList.add('drag');send({t:'down',b:'left'})}
-    const k=+$('speed').value*(1+Math.min(Math.hypot(dx,dy)/dt*1.1,2.6));mx+=dx*k;my+=dy*k}
+    const k=gain(v);mx+=dx*k;my+=dy*k;stamp=e.timeStamp;prev=s;point();
+    /* a finger that stops dead goes quiet, so say so or the Mac would guess on */
+    clearTimeout(rest);if(v>.1)rest=setTimeout(()=>{if(fingers.size)send({t:'move',dx:0,dy:0,at:+performance.now().toFixed(1)})},36);
+    return}
   else if(n===2&&mode==='zoom')zv+=prev.d>4?s.d/prev.d-1:0;
   else if(n===2&&mode==='rotate')rv-=turn(s.a,prev.a)*180/Math.PI;
   else if(n===2&&mode==='scroll'){const k=+$('sspeed').value;dx*=k;dy*=k;
@@ -1015,7 +1202,7 @@ function multi(px,py,pan,s){
     if(Math.abs(px)>Math.abs(py))a=px<0?'spaceright':'spaceleft';
     else a=py<0?(overlay==='expose'?'expose':'mission'):(overlay==='mission'?'mission':'expose')}
   if(a){mode='done';pad.classList.add('used');act(a);if(navigator.vibrate)navigator.vibrate(8)}}
-function lift(e){e.preventDefault();if(window.scene&&!e.targetTouches.length)scene.lift();if(e.type==='touchend')refull();
+function lift(e){e.preventDefault();clearTimeout(rest);if(window.scene&&!e.targetTouches.length)scene.lift();if(e.type==='touchend')refull();
   const width=pad.clientWidth,gx=prev?prev.x-base.x:0,gy=prev?prev.y-base.y:0;
   for(const t of e.changedTouches)fingers.delete(t.identifier);
   const live=new Set(Array.from(e.touches,t=>t.identifier));
@@ -1031,7 +1218,10 @@ function lift(e){e.preventDefault();if(window.scene&&!e.targetTouches.length)sce
     if(most>=3)brief('Your phone took that swipe. Try four fingers.');return}
   if(mode==='zoom'||mode==='rotate'){send({t:mode,p:'ended'});return}
   if(mode==='scroll'){finishScroll(gx,gy,width);return}
-  if((!mode||mode==='multi')&&travel<9&&now-began<300)tap(now)}
+  /* a tap that slid a hair: put the pointer back, then click */
+  const slid=mode==='move'&&most===1;
+  if((!mode||mode==='multi'||slid)&&travel<9&&now-began<300){
+    if(slid){mx=-moved[0];my=-moved[1];stamp=e.timeStamp;point()}tap(now)}}
 function tap(now){
   if(navigator.vibrate)navigator.vibrate(8);
   if(!composing())resetText();
@@ -1134,7 +1324,7 @@ function draw(k){const{w,h}=ship,R=Math.hypot(w,h)/2+20,g=pen;
   const cx=w/2+ship.vx*1.6,cy=h/2+ship.vy*1.6;
   g.strokeStyle='#7dffb0';g.lineWidth=2;g.beginPath();g.arc(cx,cy,20,0,7);
   for(const[a,b]of[[0,-1],[0,1],[-1,0],[1,0]]){g.moveTo(cx+a*13,cy+b*13);g.lineTo(cx+a*30,cy+b*30)}g.stroke()}
-function fly(t){const k=Math.min((t-ship.t)/16.7,3);ship.t=t;
+function fly(t){if(crowded(t)){ship.run=requestAnimationFrame(fly);return}const k=Math.min((t-ship.t)/16.7,3);ship.t=t;
   const cap=v=>Math.max(-20,Math.min(20,v)),busy=t-ship.last<700;
   ship.vx+=(cap(ship.px*1.1/k)-ship.vx)*Math.min(1,.2*k);ship.vy+=(cap(ship.py*1.1/k)-ship.vy)*Math.min(1,.2*k);ship.px=ship.py=0;
   ship.boost*=Math.pow(.92,k);
@@ -1199,7 +1389,7 @@ function light(t){const{layers:l,w,h,d}=sign;if(!l)return;const g=pen;
       g.globalAlpha=a*life;g.strokeStyle=white?'#fff':`hsl(${(o.c*.55+318)%360} 100% 60%)`;g.lineWidth=wide*(.35+.65*life);g.beginPath();g.moveTo(p.x,p.y);g.lineTo(o.x,o.y);g.stroke()}
     const e=q[q.length-1],life=1-(t-e.t)/620;for(const[r,a]of[[20,.16],[11,.3],[4.5,1]]){g.globalAlpha=a*life;g.fillStyle=r<5?'#fff':`hsl(${(e.c*.55+318)%360} 100% 62%)`;g.beginPath();g.arc(e.x,e.y,r,0,7);g.fill()}}
   g.globalAlpha=1;g.globalCompositeOperation='source-over'}
-function shine(t){const k=Math.min((t-sign.last)/16.7,3);sign.last=t;
+function shine(t){if(crowded(t)){sign.run=requestAnimationFrame(shine);return}const k=Math.min((t-sign.last)/16.7,3);sign.last=t;
   sign.flash*=Math.pow(.88,k);sign.glow*=Math.pow(.9,k);sign.spin*=Math.pow(.95,k);
   light(t);
   const warming=t-sign.since<1700,go=warming||t-sign.buzz<300||sign.trails.size||sign.flash>.02||sign.glow>.02||sign.spin>.02;
@@ -1670,7 +1860,7 @@ draw(g,I,c){const{w,h,k,t,on}=I,{E,cy,R}=c,cx=w/2;g.drawImage(c.back,0,0,w,h);
 /* ---- running the scene ---- */
 const pen=sky.getContext('2d');let I=fresh(),def=null,c=null,run=0,then=0,active=0,held={};
 function paint(){pen.setTransform(I.d,0,0,I.d,0,0);pen.globalAlpha=1;pen.globalCompositeOperation='source-over';FACE=def.face;def.draw(pen,I,c)}
-function frame(t){const k=clamp((t-then)/16.7,.2,3);then=t;step(I,k);paint();
+function frame(t){if(crowded(t)){run=requestAnimationFrame(frame);return}const k=clamp((t-then)/16.7,.2,3);then=t;step(I,k);paint();
   run=def&&!document.hidden&&(t-active<(def.linger||2600)||I.on!==I.want||I.touching||I.hold||def.busy&&def.busy(I,c))?requestAnimationFrame(frame):0}
 function go(){if(!def||!c||document.hidden)return;active=performance.now();if(!run&&!calm.matches){then=active-16;run=requestAnimationFrame(frame)}}
 function halt(){cancelAnimationFrame(run);run=0}
@@ -2990,7 +3180,9 @@ class Server:
                 msg = await self.read_message(reader, writer)
                 if msg is None:
                     break
-                if isinstance(msg, dict) and msg.get("t") == "update":
+                if isinstance(msg, dict) and msg.get("t") == "ping":
+                    await tell({"t": "pong", "n": msg.get("n")})
+                elif isinstance(msg, dict) and msg.get("t") == "update":
                     if not self.updating:
                         self.updating = True
                         result, text = await fetch_update(self.source)
@@ -3069,11 +3261,23 @@ def wifi_address():
         s.close()
 
 
+def hurry():
+    """Ask macOS to treat this like an app you're using, not a background job,
+    so it isn't slowed down or moved to the low-power cores."""
+    try:
+        call = ctypes.CDLL(None).pthread_set_qos_class_self_np
+        call.restype, call.argtypes = ctypes.c_int, [ctypes.c_uint, ctypes.c_int]
+        call(0x21, 0)  # user interactive
+    except (AttributeError, OSError):
+        pass
+
+
 async def run(args):
     if args.dry_run:
         device = DryRun()
     elif sys.platform == "darwin":
         device = MacInput()
+        hurry()
     else:
         sys.exit("CouchPad controls a Mac. Use --dry-run to try it elsewhere.")
 
