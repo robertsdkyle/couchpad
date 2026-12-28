@@ -119,8 +119,9 @@ class DryRun:
     def move(self, dx, dy, held):
         print("MOVE", round(dx, 1), round(dy, 1), held or "-", flush=True)
 
-    def button(self, which, down, count):
-        print("BUTTON", which, "down" if down else "up", count, flush=True)
+    def button(self, which, down, count, flags=0):
+        print("BUTTON", which, "down" if down else "up", count,
+              *([hex(flags)] if flags else []), flush=True)
 
     def scroll(self, dx, dy):
         print("SCROLL", dx, dy, flush=True)
@@ -191,7 +192,7 @@ class MacInput:
 
         self.spot, self.spot_time = None, 0.0   # where we last put the pointer
         self.rest = [0.0, 0.0]
-        self.press_number, self.press_count = 1000, 1
+        self.press_number, self.press_count, self.press_flags = 1000, 1, 0
         try:  # carry on from the real mouse's own count, so none repeat
             counter = cg.CGEventSourceCounterForEventType
             counter.restype = ctypes.c_uint32
@@ -295,7 +296,7 @@ class MacInput:
             self.cg.CGEventSetIntegerValueField(event, 5, step_y)
         self._post(event)
 
-    def button(self, which, down, count):
+    def button(self, which, down, count, flags=0):
         kind = {("left", True): 1, ("left", False): 2,
                 ("right", True): 3, ("right", False): 4}[(which, down)]
         event = self.cg.CGEventCreateMouseEvent(
@@ -304,6 +305,7 @@ class MacInput:
             if down:
                 self.press_number += 1
                 self.press_count = count
+                self.press_flags = flags
             self._same_press(event)
         self._post(event)
 
@@ -312,6 +314,8 @@ class MacInput:
         the press that started it, the way a real mouse's do."""
         self.cg.CGEventSetIntegerValueField(event, 0, self.press_number)
         self.cg.CGEventSetIntegerValueField(event, 1, self.press_count)
+        if self.press_flags:  # shift-click, cmd-click, opt-drag
+            self.cg.CGEventSetFlags(event, self.press_flags)
 
     def scroll(self, dx, dy):
         self._post(self.cg.CGEventCreateScrollWheelEvent2(self.src, 0, 2, dy, dx, 0))
@@ -575,6 +579,7 @@ class Controller:
         self.held_count = 1
         self.gesture = None  # "zoom" or "rotate" while one is under way
         self.last_click = (None, 0.0, 0)
+        self.held_mods, self.mod_flags = [], 0
         self.lock = asyncio.Lock()
         self.glide = Glide(lambda dx, dy: self.dev.move(dx, dy, self.held))
 
@@ -602,13 +607,16 @@ class Controller:
             elif kind == "click" and not self.held:
                 which = "right" if msg.get("b") == "right" else "left"
                 count = self.count_click(which)
-                self.dev.button(which, True, count)
+                await self.hold_mods(msg)
+                self.dev.button(which, True, count, self.mod_flags)
                 await asyncio.sleep(0.012)
-                self.dev.button(which, False, count)
+                self.dev.button(which, False, count, self.mod_flags)
+                self.free_mods()
             elif kind == "down" and not self.held:
+                await self.hold_mods(msg)
                 self.held = "right" if msg.get("b") == "right" else "left"
                 self.held_count = self.count_click(self.held) if msg.get("c") else 1
-                self.dev.button(self.held, True, self.held_count)
+                self.dev.button(self.held, True, self.held_count, self.mod_flags)
             elif kind == "up" and msg.get("b", self.held) == self.held:
                 self.release()
             elif kind in ("zoom", "rotate"):
@@ -672,8 +680,26 @@ class Controller:
     def release(self):
         self.glide.finish()
         if self.held:
-            self.dev.button(self.held, False, self.held_count)
+            self.dev.button(self.held, False, self.held_count, self.mod_flags)
             self.held = None
+        self.free_mods()
+
+    async def hold_mods(self, msg):
+        """Hold shift, cmd and so on down for a click or a whole drag."""
+        self.free_mods()
+        for m in MODS:
+            if m in (msg.get("m") or []):
+                self.mod_flags |= MODS[m][1]
+                self.held_mods.append(m)
+                self.dev.key(MODS[m][0], True, self.mod_flags)
+        if self.held_mods:
+            await asyncio.sleep(0.01)
+
+    def free_mods(self):
+        while self.held_mods:
+            m = self.held_mods.pop()
+            self.mod_flags &= ~MODS[m][1]
+            self.dev.key(MODS[m][0], False, self.mod_flags)
 
     async def tap(self, code, flags=0, text=None):
         self.dev.key(code, True, flags, text)
@@ -1068,11 +1094,19 @@ function press(el,start,end){
   el.addEventListener('click',()=>{start();end&&end()});
 }
 
-/* modifiers: tap = next key only, tap again = stay on, again = off */
+/* modifiers: tap = next key only, tap again = stay on, again = off. Clicking with
+   one keeps it on, to pick several files. Or hold it down and click, like a real one */
 const mods={};
 const modList=()=>Object.keys(mods).filter(k=>mods[k]);
 function paint(){document.querySelectorAll('.mod').forEach(b=>{b.dataset.s=mods[b.dataset.mod]||0;b.setAttribute('aria-pressed',!!mods[b.dataset.mod])})}
-document.querySelectorAll('.mod').forEach(b=>press(b,()=>{const k=b.dataset.mod;mods[k]=((mods[k]||0)+1)%3;paint()}));
+document.querySelectorAll('.mod').forEach(b=>press(b,()=>{const k=b.dataset.mod;mods[k]=((mods[k]||0)+1)%3;gripped[k]=1;if(!mods[k])dropMods();paint()},
+  ()=>{const k=b.dataset.mod;if(gripped[k]===2){mods[k]=0;dropMods();paint()}gripped[k]=0}));
+const gripped={},modName={ctrl:'ctrl',alt:'opt',cmd:'cmd',shift:'shift'};let holding=false;
+function dropMods(){if(holding&&!modList().length){holding=false;if(ready)say('Connected to '+host)}}
+/* the modifiers a click should carry */
+function clickMods(){const on=modList();if(!on.length)return{};
+  for(const k of on){mods[k]=2;if(gripped[k])gripped[k]=2}paint();
+  holding=true;clearTimeout(noteTimer);say('Holding '+on.map(k=>modName[k]).join(' + ')+'. Tap it to let go.');return{m:on}}
 function key(k){send({t:'key',k,m:modList()});for(const m in mods)if(mods[m]===1)mods[m]=0;paint()}
 
 document.querySelectorAll('[data-key]').forEach(b=>{let a,r;press(b,()=>{
@@ -1223,7 +1257,7 @@ pad.addEventListener('touchmove',e=>{e.preventDefault();
   pad.classList.add('used');
   if(mode==='move'||drag){
     if(n!==1&&!drag){prev=s;return}
-    if(armed&&!drag){drag=true;pad.classList.add('drag');send({t:'down',b:'left'})}
+    if(armed&&!drag){drag=true;pad.classList.add('drag');send({t:'down',b:'left',...clickMods()})}
     const k=gain(v);mx+=dx*k;my+=dy*k;stamp=e.timeStamp;prev=s;point();
     /* a finger that stops dead goes quiet, so say so or the Mac would guess on */
     clearTimeout(rest);if(v>.1)rest=setTimeout(()=>{if(fingers.size)send({t:'move',dx:0,dy:0,at:+performance.now().toFixed(1)})},36);
@@ -1266,10 +1300,10 @@ function lift(e){e.preventDefault();clearTimeout(rest);if(window.scene&&!e.targe
 function tap(now){
   if(navigator.vibrate)navigator.vibrate(8);
   if(!composing())resetText();
-  if(most===1){send({t:'click',b:'left'});overlay='';lastTap=now}
+  if(most===1){send({t:'click',b:'left',...clickMods()});overlay='';lastTap=now}
   else if(most===2){  /* wait briefly: a second tap means smart zoom */
     if(tapTimer){clearTimeout(tapTimer);tapTimer=0;send({t:'smartzoom'})}
-    else tapTimer=setTimeout(()=>{tapTimer=0;send({t:'click',b:'right'})},260)}
+    else tapTimer=setTimeout(()=>{tapTimer=0;send({t:'click',b:'right',...clickMods()})},260)}
   else if(most===3)act('lookup')}
 function finishScroll(gx,gy,width){
   const now=performance.now();flush();
@@ -1287,7 +1321,7 @@ function coast(){
 const clicking={};
 function hold(b,on){if(!!clicking[b]===on)return;clicking[b]=on;
   if(on&&!composing())resetText();
-  overlay='';send(on?{t:'down',b,c:1}:{t:'up',b})}
+  overlay='';send(on?{t:'down',b,c:1,...clickMods()}:{t:'up',b})}
 function freeClicks(touches){for(const b in clicking)
   if(clicking[b]&&!Array.from(touches).some(t=>t.target.dataset&&t.target.dataset.click===b))hold(b,false)}
 document.querySelectorAll('[data-click]').forEach(el=>press(el,()=>hold(el.dataset.click,true),()=>hold(el.dataset.click,false)));
@@ -1462,7 +1496,7 @@ $('dress').addEventListener('click',()=>{app.classList.add('looks');$('gallery')
 
 /* the esc, arrow and shortcut keys stay folded away until asked for */
 function showKeys(on){app.classList.toggle('keys',on);$('keys').setAttribute('aria-expanded',on);store.set('keys',on?'1':'');
-  if(!on){for(const m in mods)mods[m]=0;paint()}}
+  if(!on){for(const m in mods)mods[m]=0;dropMods();paint()}}
 press($('keys'),()=>showKeys(!app.classList.contains('keys')));
 showKeys(store.get('keys','')==='1');
 setMode(!!store.get('draft',''));paint();connect();
