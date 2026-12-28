@@ -10,6 +10,11 @@ Copyright 2018 The Pacifico Project Authors (https://github.com/googlefonts/Paci
 Copyright 2010 The Bangers Project Authors (https://github.com/googlefonts/bangers)
 Copyright 2016 The Fredoka Project Authors (https://github.com/hafontia/Fredoka-One)
 Copyright (c) 2011, wmk69 (wmk69@o2.pl), with Reserved Font Name MedievalSharp.
+Copyright 2023 The Bungee Project Authors (https://github.com/djrrb/Bungee)
+Copyright 2011 The Michroma Project Authors (https://github.com/googlefonts/Michroma-font)
+Copyright (c) 2011, Rodrigo Fuenzalida (www.rfuenzalida.com|hello@rfuenzalida.com), with Reserved Font Name Titan.
+Copyright 2020 The Grandstander Project Authors (https://github.com/Etcetera-Type-Co/Grandstander)
+Copyright (c) 2008, Haley Fiege (haley@kingdomofawesome.com), Copyright (c) 2012, Brenda Gallo (gbrenda1987@gmail.com), Copyright (c) 2013, Pablo Impallari (www.impallari.com|impallari@gmail.com)
 Chakra Petch: Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakra-Petch)
 Tilt Neon: Copyright 2019 The Tilt Project Authors (https://github.com/googlefonts/Tilt-Fonts)
 

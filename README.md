@@ -16,7 +16,7 @@ After that, start it with `python3 ~/couchpad.py`. Or, on the phone, turn on Opt
 
 ## Looks
 
-On the phone, tap Options, then Change look. There are 13: Neon sign, Cockpit, Arcade, Synthwave drive, Old TV, Mission control, Mars rover, Amazon rainforest, Hawaii, UFO, Cat belly, Dragon's lair and Classic. They react to swipes, clicks, scrolling and typing.
+On the phone, tap Options, then Change look. There are 18: Neon sign, Cockpit, Arcade, Synthwave drive, Old TV, Mission control, Mars rover, Amazon rainforest, Hawaii, UFO, Cat belly, Dragon's lair, Neon pinball, Black hole, The actual couch, Deep sea, Northern lights and Classic. They react to swipes, clicks, scrolling and typing.
 
 ## Update
 
