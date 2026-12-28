@@ -191,6 +191,14 @@ class MacInput:
 
         self.spot, self.spot_time = None, 0.0   # where we last put the pointer
         self.rest = [0.0, 0.0]
+        self.press_number, self.press_count = 1000, 1
+        try:  # carry on from the real mouse's own count, so none repeat
+            counter = cg.CGEventSourceCounterForEventType
+            counter.restype = ctypes.c_uint32
+            counter.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+            self.press_number += counter(1, 1) + counter(1, 3)
+        except AttributeError:
+            pass
         self.screens, self.screens_time = [], 0.0
         self.src = cg.CGEventSourceCreate(1)
         if self.src:
@@ -278,8 +286,11 @@ class MacInput:
         self.rest = [dx + self.rest[0] - step_x, dy + self.rest[1] - step_y]
         kind = {"left": 6, "right": 7}.get(held, 5)
         event = self.cg.CGEventCreateMouseEvent(
-            self.src, kind, CGPoint(x, y), 1 if held == "right" else 0)
+            None if held else self.src, kind, CGPoint(x, y),
+            1 if held == "right" else 0)
         if event:
+            if held:
+                self._same_press(event)
             self.cg.CGEventSetIntegerValueField(event, 4, step_x)
             self.cg.CGEventSetIntegerValueField(event, 5, step_y)
         self._post(event)
@@ -288,10 +299,19 @@ class MacInput:
         kind = {("left", True): 1, ("left", False): 2,
                 ("right", True): 3, ("right", False): 4}[(which, down)]
         event = self.cg.CGEventCreateMouseEvent(
-            self.src, kind, self._here(), 1 if which == "right" else 0)
+            None, kind, self._here(), 1 if which == "right" else 0)
         if event:
-            self.cg.CGEventSetIntegerValueField(event, 1, count)
+            if down:
+                self.press_number += 1
+                self.press_count = count
+            self._same_press(event)
         self._post(event)
+
+    def _same_press(self, event):
+        """macOS 27 ignores a drag or a release unless it carries the number of
+        the press that started it, the way a real mouse's do."""
+        self.cg.CGEventSetIntegerValueField(event, 0, self.press_number)
+        self.cg.CGEventSetIntegerValueField(event, 1, self.press_count)
 
     def scroll(self, dx, dy):
         self._post(self.cg.CGEventCreateScrollWheelEvent2(self.src, 0, 2, dy, dx, 0))
