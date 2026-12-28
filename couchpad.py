@@ -564,11 +564,11 @@ class Controller:
             if kind != "move":
                 self.glide.finish()  # arrive before clicking or typing
             if kind == "text":
-                await self.type_text(str(msg.get("s", ""))[:20000])
+                await self.type_message(msg)
             elif kind == "fix":  # autocorrect: remove some, then type some
                 for _ in range(min(int(msg.get("del", 0)), 2000)):
                     await self.tap(NAMED_KEYS["backspace"])
-                await self.type_text(str(msg.get("s", ""))[:20000])
+                await self.type_message(msg)
             elif kind == "key":
                 mods = [m for m in MODS if m in (msg.get("m") or [])]
                 await self.combo(str(msg.get("k", "")), mods)
@@ -660,10 +660,18 @@ class Controller:
         self.dev.key(code, False, flags, text)
         await asyncio.sleep(0.003)
 
+    async def type_message(self, msg):
+        """Text from the phone goes in as one message. Chat apps send on Return,
+        so line breaks inside it are Shift+Return, and Return itself is only
+        pressed at the end, when the phone asks for it."""
+        await self.type_text(str(msg.get("s", ""))[:20000])
+        if msg.get("end"):
+            await self.tap(NAMED_KEYS["return"])
+
     async def type_text(self, text):
         for piece in clusters(text.replace("\r\n", "\n")):
             if piece in "\n\r":
-                await self.tap(NAMED_KEYS["return"])
+                await self.combo("return", ["shift"])
             elif piece == "\t":
                 await self.tap(NAMED_KEYS["tab"])
             else:
@@ -1082,7 +1090,9 @@ text.addEventListener('input',()=>{
   while(i<a.length&&i<b.length&&a[i]===b[i])i++;
   const gone=a.length-i,added=b.slice(i).join('');before=text.value;
   if(modList().length&&added&&!gone){for(const c of split(added))key(c==='\n'?'return':c);resetText();return}
-  if(gone)send({t:'fix',del:gone,s:added});else if(added)send({t:'text',s:added});
+  /* Return ends the message, but line breaks inside pasted text don't */
+  const end=added.endsWith('\n'),s=end?added.slice(0,-1):added;
+  if(gone)send({t:'fix',del:gone,s,end});else if(added)send({t:'text',s,end});
   if(added.includes('\n')||text.value.length<BASE.length)resetText();
 });
 text.addEventListener('focus',()=>{if(!composing()&&text.value.length<BASE.length)resetText();hint()});
@@ -1098,7 +1108,7 @@ function setMode(draft){
 }
 press($('mode'),()=>setMode(!composing()));
 document.querySelectorAll('[data-send]').forEach(b=>press(b,()=>{
-  if(!ready)return;const s=text.value+b.dataset.send;if(s)send({t:'text',s});text.value='';hint();
+  if(!ready)return;const end=!!b.dataset.send,s=end?text.value.replace(/\n+$/,''):text.value;if(s||end)send({t:'text',s,end});text.value='';hint();
   /* return means you're done, so put the keyboard away */
   if(b.dataset.send)text.blur()}));
 press($('gear'),()=>{if(app.classList.contains('looks')){app.classList.remove('looks');return}const o=app.classList.toggle('open');$('gear').setAttribute('aria-expanded',o);if(o){text.blur();keepAwake()}});
