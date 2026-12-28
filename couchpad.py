@@ -827,7 +827,7 @@ header button{flex:none;padding:0 14px;font-size:14px}#full{width:46px;padding:0
 #side button{flex:none;height:46px;min-height:0;padding:0;display:grid;place-items:center}#side svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
 @container (max-height:215px){#side button{height:36px}}@container (max-height:165px){#side button{height:34px}}
 /* shorter still, the page buttons matter more: two fingers on the pad also scroll */
-@container (max-height:125px){#side #wheel{display:none}#side button{flex:1;height:auto}}
+@container (max-height:125px){#side #wheel{display:none}#side button{flex:1;height:auto}}@container (max-height:80px){#side svg{width:16px;height:16px}}
 #wheel{flex:1;min-height:0;border-radius:14px;touch-action:none;user-select:none;-webkit-user-select:none;background:repeating-linear-gradient(var(--line) 0 3px,var(--pad) 3px 16px);box-shadow:inset 0 0 0 1px var(--line),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
 #wheel.down{box-shadow:inset 0 0 0 2px var(--hot),inset 0 26px 20px -12px var(--bg),inset 0 -26px 20px -12px var(--bg)}
 #clicks{grid-template-columns:1fr 68px 1fr}#clicks button{min-height:50px}#clicks #keys[aria-expanded=true]{background:var(--hot);color:var(--hotink)}
@@ -837,7 +837,8 @@ header button{flex:none;padding:0 14px;font-size:14px}#full{width:46px;padding:0
 #pad p{margin:0;color:var(--dim);font-size:14px;text-align:center;line-height:1.6;pointer-events:none;padding:8px}
 #pad.used p{visibility:hidden}#pad.drag{box-shadow:inset 0 0 0 2px var(--hot)}
 .row{display:grid;gap:6px;grid-auto-flow:column;grid-auto-columns:1fr}
-.row button{font-size:14px}.arrow{font-size:20px!important}
+.row button{font-size:14px}.arrow{font-size:20px!important}#keyrows button{padding:0;min-width:0}#keyrows .two{font-size:min(12px,3vw);line-height:1.15}#keyrows [data-key=backspace],#keyrows [data-key=return]{font-size:min(13px,3.15vw)}
+[data-theme=arcade] #keyrows .two,[data-theme=arcade] #keyrows [data-rep]:first-child,[data-theme=arcade] #keyrows [data-key=return]{font-size:min(11px,2.6vw)}[data-theme=arcade] #keyrows .mod{font-size:min(14px,3.3vw)}[data-theme=synthwave] #keyrows .two{font-size:min(11px,2.6vw)}[data-theme=synthwave] #keyrows [data-key=return],[data-theme=synthwave] #keyrows [data-key=backspace]{font-size:min(12px,2.9vw)}
 .mod[data-s="1"]{box-shadow:inset 0 0 0 2px var(--hot);color:var(--hot)}
 .mod[data-s="2"]{background:var(--hot);color:var(--hotink)}
 #box{position:relative}
@@ -851,7 +852,8 @@ textarea{display:block;width:100%;height:36px;resize:none;border:1px solid var(-
 input[type=checkbox]{width:26px;height:26px;accent-color:var(--hot);margin:0}
 input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 @media (max-height:619px){#pad p{display:none}}
-@media (max-height:430px){.compose.writing #padrow{min-height:56px}}
+/* writing with the phone keyboard up: give the draft the room */
+@media (max-height:520px){.compose.writing #padrow{min-height:56px}.compose.writing #clicks button{min-height:42px}.compose.writing #keyrows button{min-height:38px}.compose.writing #side{gap:5px}}
 @media (max-height:360px){#padrow{min-height:60px}#clicks button{min-height:44px}#more{min-height:60px}}
 
 /* ---- cockpit theme ----
@@ -936,8 +938,8 @@ input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 </div>
 <div id="padrow"><div id="pad" role="application" aria-label="Trackpad"><canvas id="sky" aria-hidden="true"></canvas><p>Tap to click, two fingers to right-click<br>Two fingers to scroll, pinch or twist<br>Three fingers up for all windows</p></div><div id="side"><div id="wheel" role="application" aria-label="Scroll bar"></div><button data-page="back" aria-label="Back a page"><svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg></button><button data-page="forward" aria-label="Forward a page"><svg viewBox="0 0 24 24"><path d="M9 4l8 8-8 8"/></svg></button></div></div>
 <div id="deck"><div id="clicks" class="row"><button data-click="left">Left click</button><button id="keys" aria-expanded="false" aria-controls="keyrows">Keys</button><button data-click="right">Right click</button></div>
-<div id="keyrows"><div class="row"><button data-key="esc">esc</button><button data-key="tab">tab</button><button class="mod" data-mod="ctrl">ctrl</button><button class="mod" data-mod="alt">opt</button><button class="mod" data-mod="cmd">cmd</button><button class="mod" data-mod="shift">shift</button></div>
-<div class="row"><button data-key="backspace" data-rep>delete</button><button class="arrow" data-key="left" data-rep aria-label="Left">←</button><button class="arrow" data-key="up" data-rep aria-label="Up">↑</button><button class="arrow" data-key="down" data-rep aria-label="Down">↓</button><button class="arrow" data-key="right" data-rep aria-label="Right">→</button><button data-key="return">return</button></div></div></div>
+<div id="keyrows"><div class="row"><button data-key="esc">esc</button><button data-key="tab">tab</button><button class="mod" data-mod="ctrl">ctrl</button><button class="mod" data-mod="alt">opt</button><button class="mod" data-mod="cmd">cmd</button><button class="mod" data-mod="shift">shift</button><button class="two" data-combo="cmd+shift+4" id="shot">screen<br>shot</button></div>
+<div class="row"><button data-key="backspace" data-rep>delete</button><button class="arrow" data-key="left" data-rep aria-label="Left">←</button><button class="arrow" data-key="up" data-rep aria-label="Up">↑</button><button class="arrow" data-key="down" data-rep aria-label="Down">↓</button><button class="arrow" data-key="right" data-rep aria-label="Right">→</button><button data-key="return">return</button><button class="two" data-combo="shift+return">shift<br>return</button></div></div></div>
 <div id="box"><textarea id="text" aria-label="Type here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea><span id="hint">Tap here to type</span></div>
 <div id="send" class="row"><button data-send="">Type it</button><button data-send="&#10;">Type it + return</button></div>
 </div><script>
@@ -992,7 +994,7 @@ addEventListener('hashchange',()=>location.reload());
 
 /* keep everything above the phone's keyboard */
 const vv=window.visualViewport;
-function fit(){if(vv){app.style.height=vv.height+'px';app.style.top=vv.offsetTop+'px'}}
+function fit(){if(vv){app.style.height=vv.height+'px';app.style.top=vv.offsetTop+'px';if(text.value&&composing())sizeBox()}}
 /* Android's back button hides the keyboard but leaves the text box selected,
    so the next touch would bring it back. Once the page is full height again,
    let go of the box. A shorter keyboard, like voice typing, doesn't count. */
@@ -1050,7 +1052,9 @@ document.querySelectorAll('[data-key]').forEach(b=>{let a,r;press(b,()=>{
   if('rep' in b.dataset){a=setTimeout(()=>{r=setInterval(()=>key(k),55)},380)}
 },()=>{clearTimeout(a);clearInterval(r)})});
 document.querySelectorAll('[data-combo]').forEach(b=>press(b,()=>{
-  const p=b.dataset.combo.split('+'),k=p.pop();send({t:'key',k,m:p});if(!composing())resetText()}));
+  const p=b.dataset.combo.split('+'),k=p.pop();send({t:'key',k,m:p});if(!composing())resetText();
+  /* the Mac now shows a crosshair. Make room to drag it */
+  if(b.id==='shot'){text.blur();brief('Hold Left click, then drag',false)}}));
 
 /* typing. Live mode compares the box before and after each change, so
    autocorrect, swipe typing and voice typing all reach the Mac correctly.
@@ -1066,7 +1070,11 @@ function sizeBox(){const draft=composing();
   app.classList.toggle('writing',draft&&(!!text.value||document.activeElement===text));
   text.style.height='';if(!draft||!text.value)return;
   const edge=text.offsetHeight-text.clientHeight,one=text.offsetHeight;text.style.height='0';
-  text.style.height=Math.max(one,Math.min(text.scrollHeight+edge,one+66))+'px';text.scrollTop=text.scrollHeight}
+  text.style.height=Math.max(one,Math.min(text.scrollHeight+edge,one+66))+'px';
+  /* never so tall that the send buttons slide under the phone keyboard */
+  const over=$('send').getBoundingClientRect().bottom-app.getBoundingClientRect().bottom+8;
+  if(over>0)text.style.height=Math.max(one,text.offsetHeight-over)+'px';
+  text.scrollTop=text.scrollHeight}
 function hint(){sizeBox();$('hint').style.visibility=text.value.trim()||document.activeElement===text?'hidden':'visible'}
 text.addEventListener('input',()=>{
   hint();if(composing())return;
